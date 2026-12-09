@@ -10,8 +10,9 @@
 
 #include "IPlugAPP_host.h"
 
-#ifdef OS_WIN
+#if defined OS_WIN
 #include <sys/stat.h>
+#include <cstring>   // _stricmp (the "Default Device" name check)
 #include "win32_utf8.h"
 #include <algorithm>   // std::find (WASAPI compiled-api check)
 #include "asio.h"      // ASIOControlPanel (ShowAudioDriverControlPanel)
@@ -485,6 +486,19 @@ bool IPlugAPPHost::TryToChangeAudioDriverType()
   return false;
 }
 
+#if defined OS_WIN
+namespace
+{
+// (KernAmp addition, 2026-12-09, round 3) the WASAPI drivers' "Default Device" list entry:
+// the name that resolves to the current OS default at Apply time (DirectSound's list has always
+// had such a pseudo-entry via RtAudio's "Primary" driver names; the WASAPI lists get ours).
+bool IsDefaultDeviceName(const char* name)
+{
+  return name && _stricmp(name, "Default Device") == 0;
+}
+}  // namespace
+#endif
+
 bool IPlugAPPHost::TryToChangeAudio()
 {
   // Skip audio initialization in no-I/O mode or screenshot mode
@@ -499,12 +513,20 @@ bool IPlugAPPHost::TryToChangeAudio()
 
   // ASIO has one device, use the output for the input ID
   auto inputID = GetAudioDeviceID(mState.mAudioDriverType == kDeviceASIO ? mState.mAudioOutDev.Get() : mState.mAudioInDev.Get());
+  // "Default Device" (the WASAPI lists' first entry) is not a real endpoint name: resolve it
+  if (!inputID && IsDefaultDeviceName(mState.mAudioInDev.Get()))
+    inputID = mDefaultInputDev;
 #elif defined OS_MAC
   auto inputID = GetAudioDeviceID(mState.mAudioInDev.Get());
 #else
   #error NOT IMPLEMENTED
 #endif
   auto outputID = GetAudioDeviceID(mState.mAudioOutDev.Get());
+#if defined OS_WIN
+  // "Default Device" (the WASAPI lists' first entry) is not a real endpoint name: resolve it
+  if (!outputID && IsDefaultDeviceName(mState.mAudioOutDev.Get()))
+    outputID = mDefaultOutputDev;
+#endif
 
   bool failedToFindDevice = false;
   bool resetToDefault = false;
@@ -513,11 +535,13 @@ bool IPlugAPPHost::TryToChangeAudio()
   {
     if (mDefaultInputDev)
     {
+      // (KernAmp fix, 2026-12-09, round 3) keep the staged "Default Device" name: it follows
+      // the OS default; overwriting it with the resolved endpoint would freeze today's choice
+      // back into the ini
+      if (!IsDefaultDeviceName(mState.mAudioInDev.Get()) && mAudioInputDevIDs.size())
+        mState.mAudioInDev.Set(GetAudioDeviceName(inputID.value()).c_str());
       resetToDefault = true;
       inputID = mDefaultInputDev;
-
-      if (mAudioInputDevIDs.size())
-        mState.mAudioInDev.Set(GetAudioDeviceName(inputID.value()).c_str());
     }
     else
       failedToFindDevice = true;
@@ -527,11 +551,10 @@ bool IPlugAPPHost::TryToChangeAudio()
   {
     if (mDefaultOutputDev)
     {
+      if (!IsDefaultDeviceName(mState.mAudioOutDev.Get()) && mAudioOutputDevIDs.size())
+        mState.mAudioOutDev.Set(GetAudioDeviceName(outputID.value()).c_str());
       resetToDefault = true;
       outputID = mDefaultOutputDev;
-
-      if (mAudioOutputDevIDs.size())
-        mState.mAudioOutDev.Set(GetAudioDeviceName(outputID.value()).c_str());
     }
     else
       failedToFindDevice = true;
@@ -725,18 +748,42 @@ bool IPlugAPPHost::StopAudioStreamTimed(uint32_t timeoutMs)
   return true;
 }
 
-// The block processing both audio paths share: fades at the stream's start/end, chunking to the
+// The block processing both audio paths share: the fade-in after the wait, chunking to the
 // signal vector the plug-in works in, and the plug-in's AppProcess call. pIn/pOut are
-// non-interleaved, nInCh channels in (0 = no input device) and nOutCh out. The input channels the
-// device does not deliver are silent for the plug-in (the mono-input fix, 2026-11-20).
+// non-interleaved, nInCh channels in (0 = no input device) and nOutCh out. The input channels
+// the device does not deliver are silent for the plug-in (the mono-input fix, 2026-11-20).
+//
+// (KernAmp fix, 2026-12-09, round 3 -- the 0.1.4 crash dumps) THE CRASH: this used to run
+// AppProcess with pointers anchored INSIDE the device buffers at every signal-vector boundary
+// (mBufIndex), so a device block that was not a multiple of APP_SIGNAL_VECTOR_SIZE made the last
+// call write past the buffer -- for the last channel, past the end of RtAudio's malloc'd
+// userBuffer. RtAudio's WASAPI delivers 480-frame blocks at 48 kHz (256 bytes of heap stomped
+// EVERY callback), 441 at 44.1 kHz, and even DirectSound runs the "96" buffer option: the
+// heap-corruption and AudioSes-RPC crashes from the 0.1.4 dumps, and the reason switching to
+// WASAPI or changing the buffer size crashed.
+//
+// The frames now flow through our own buffers and AppProcess only ever touches those:
+//   * pIn accumulates into mPendingIn until a full signal vector is ready
+//   * each processed block is PUSHED into a small FIFO ring (mEmitRing)
+//   * the callback DRAINS the ring into its pOut slots, greedily after every push
+// The consumer can never outrun the producer: a one-time priming hold keeps the first signal
+// vector in the ring when the device's block is not a multiple of the signal vector (or the
+// driver varies its block size, like the exclusive engine), which leaves the ring a permanent
+// floor of undelivered frames; after it, every callback is filled with audio, at a constant
+// sub-3 ms delay -- and NO silence in the middle of the stream (a starving callback would be
+// a click). Aligned blocks (ASIO / DirectSound / a multiple of 64) skip the hold and stay
+// slot-aligned with zero extra latency, exactly like the old code. The scheme is verified
+// against a transcription in scripts/test_block_v3.py (all block sizes, variable blocks and
+// randomized fuzz; the output stream must be sample-exact at a constant lag with no mid-stream
+// silence and a bounded ring).
 void IPlugAPPHost::ProcessAudioBlock(double* pIn, int nInCh, double* pOut, int nOutCh, uint32_t nFrames)
 {
   if (nOutCh <= 0 || nFrames == 0)
     return;
 
-  // (KernAmp fix, 2026-12-09) a close is waiting for us: fade this block out, signal it
-  // done, and do not run the plug-in again -- the stream is being torn down and the next
-  // block's buffers may already belong to a new stream (the driver-change crashes).
+  // a close is waiting for us: fade this block out, signal it done, and do not run the
+  // plug-in again -- the stream is being torn down and the next block's buffers may already
+  // belong to a new stream (the driver-change crashes)
   if (mAudioEnding)
   {
     if (pOut)
@@ -748,53 +795,126 @@ void IPlugAPPHost::ProcessAudioBlock(double* pIn, int nInCh, double* pOut, int n
 
   const int nins = GetPlug()->MaxNChannels(ERoute::kInput);
   const int nouts = std::min(nOutCh, GetPlug()->MaxNChannels(ERoute::kOutput));
+  if (nouts <= 0)
+    return;
+  const uint32_t kSVS = (uint32_t)APP_SIGNAL_VECTOR_SIZE;
+  const uint32_t kRing = 8 * kSVS;
+  const int inCh = pIn ? nInCh : 0;   // the channels the device actually delivers
 
-  bool startWait = mVecWait >= APP_N_VECTOR_WAIT; // wait APP_N_VECTOR_WAIT * iovs before processing audio, to avoid clicks
-  bool doFade = mVecWait == APP_N_VECTOR_WAIT;    // (KernAmp change) the ending fade is handled by the early return above
+  // the priming hold, decided once per stream on the first callback: a block that is not a
+  // multiple of the signal vector (or a driver that varies it, like the exclusive engine)
+  // needs the ring's one-vector floor so no callback ever starves; an aligned block keeps the
+  // old zero-extra-latency slot alignment
+  if (mPrimeHold == kPrimeUndecided)
+    mPrimeHold = ((nFrames % kSVS) != 0 || mState.mAudioDriverType == kDeviceWASAPIEx) ? kSVS : 0u;
 
-  if (startWait && !mAudioDone)
+  uint32_t outAt = 0;
+
+  // drain the ring into this callback's slots (called after every push, and once at the end;
+  // respects the priming hold, wraps at the ring's end)
+  auto drain = [&]()
   {
-    if (doFade && pIn && nInCh > 0)
-      ApplyFades(pIn, nInCh, nFrames, false);   // the fade-in after the wait, never the ending fade
-
-    for (uint32_t i = 0; i < nFrames; i++)
+    while (outAt < nFrames && mEmitCount > mPrimeHold)
     {
-      mBufIndex %= APP_SIGNAL_VECTOR_SIZE;
-
-      if (mBufIndex == 0)
-      {
-        for (int c = 0; c < nins; c++)
-        {
-          mInputBufPtrs.Set(c, (c < nInCh && pIn) ? (pIn + ((size_t)c * nFrames)) + i : mSilentIn.data());
-        }
-
-        for (int c = 0; c < nouts; c++)
-        {
-          mOutputBufPtrs.Set(c, (pOut + ((size_t)c * nFrames)) + i);
-        }
-
-        mIPlug->AppProcess(mInputBufPtrs.GetList(), mOutputBufPtrs.GetList(), APP_SIGNAL_VECTOR_SIZE);
-
-        mSamplesElapsed += APP_SIGNAL_VECTOR_SIZE;
-      }
-
+      const uint32_t n = std::min(mEmitCount - mPrimeHold, nFrames - outAt);
+      const uint32_t n1 = std::min(n, kRing - mEmitHead);
       for (int c = 0; c < nouts; c++)
       {
-        pOut[(size_t)c * nFrames + i] *= APP_MULT;
+        const double* src = mEmitRing.data() + (size_t)c * kRing + mEmitHead;
+        double* dst = pOut + (size_t)c * nFrames + outAt;
+        for (uint32_t f = 0; f < n1; f++)
+          dst[f] = src[f] * APP_MULT;
+        for (uint32_t f = 0; f < n - n1; f++)
+          dst[n1 + f] = mEmitRing[(size_t)c * kRing + f] * APP_MULT;
       }
+      mEmitHead = (mEmitHead + n) % kRing;
+      mEmitCount -= n;
+      outAt += n;
+    }
+  };
 
-      mBufIndex++;
+  // absorb every input frame into pending blocks; each completed block runs the plug-in on
+  // OUR buffers and is pushed into the ring, then the greedy drain takes what it can
+  for (uint32_t i = 0; i < nFrames; )
+  {
+    const uint32_t take = std::min(nFrames - i, kSVS - mPendingCount);
+
+    for (int c = 0; c < nins; c++)
+    {
+      double* dst = mPendingIn.data() + (size_t)c * kSVS + mPendingCount;
+      if (c < inCh)
+      {
+        const double* src = pIn + (size_t)c * nFrames + i;
+        for (uint32_t f = 0; f < take; f++)
+          dst[f] = src[f];
+      }
+      else
+      {
+        std::fill(dst, dst + take, 0.0);   // inputs the device does not have are silent
+      }
     }
 
-    if (doFade)
-      ApplyFades(pOut, nouts, nFrames, false);
-  }
-  else
-  {
-    memset(pOut, 0, (size_t)nFrames * (size_t)nOutCh * sizeof(double));
+    mPendingCount += take;
+    i += take;
+
+    if (mPendingCount < kSVS)
+      continue;   // the block completes in a later callback (small device blocks)
+
+    // a full signal vector, all of it in OUR buffers
+    for (int c = 0; c < nins; c++)
+      mInputBufPtrs.Set(c, mPendingIn.data() + (size_t)c * kSVS);
+    for (int c = 0; c < nouts; c++)
+      mOutputBufPtrs.Set(c, mBlockOut.data() + (size_t)c * kSVS);
+
+    if (mFirstBlock)
+    {
+      ApplyFades(mPendingIn.data(), nins, (int)kSVS, false);   // the fade-in after the wait
+      mFirstBlock = false;
+    }
+
+    mIPlug->AppProcess(mInputBufPtrs.GetList(), mOutputBufPtrs.GetList(), kSVS);
+
+    mSamplesElapsed += kSVS;
+    mPendingCount = 0;
+
+    // push the block into the ring (defensive: if it were full, drop the oldest -- the
+    // bound analysis in scripts/test_block_v3.py says it never is)
+    if (mEmitCount + kSVS > kRing)
+    {
+      const uint32_t drop = mEmitCount + kSVS - kRing;
+      mEmitHead = (mEmitHead + drop) % kRing;
+      mEmitCount -= drop;
+    }
+    const uint32_t tailPos = (mEmitHead + mEmitCount) % kRing;
+    const uint32_t pn1 = std::min(kSVS, kRing - tailPos);
+    for (int c = 0; c < nouts; c++)
+    {
+      const double* src = mBlockOut.data() + (size_t)c * kSVS;
+      double* ring = mEmitRing.data() + (size_t)c * kRing;
+      for (uint32_t f = 0; f < pn1; f++)
+        ring[tailPos + f] = src[f] * APP_MULT;
+      for (uint32_t f = 0; f < kSVS - pn1; f++)
+        ring[f] = src[pn1 + f] * APP_MULT;
+    }
+    mEmitCount += kSVS;
+
+    drain();
   }
 
-  mVecWait = std::min(mVecWait + 1, uint32_t(APP_N_VECTOR_WAIT + 1));
+  drain();
+
+  // slots the ring could not fill (only the priming period, before the first delivery):
+  // silence, so the device never plays stale memory
+  for (int c = 0; c < nouts; c++)
+    for (uint32_t f = outAt; f < nFrames; f++)
+      pOut[(size_t)c * nFrames + f] = 0.0;
+
+  // the priming hold survives the callback that first delivered -- the withheld vector IS the
+  // ring's permanent floor; after it, every callback is full and no hold is needed again
+  if (mPrimeHold != 0u && outAt > 0)
+    mPrimeHold = 0u;
+
+  mVecWait = std::min(mVecWait + 1, uint32_t(APP_N_VECTOR_WAIT + 2));
 }
 
 bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_t iovs)
@@ -807,7 +927,6 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
   // a one-input interface) for two made openStream fail -- silently: no audio, the plug-in never processed a block.
   iParams.nChannels = std::min<int>(GetPlug()->MaxNChannels(ERoute::kInput), (int)mDAC->getDeviceInfo(inID).inputChannels);
   mDeviceInChans = (int)iParams.nChannels;
-  mSilentIn.assign(APP_SIGNAL_VECTOR_SIZE, 0.0);
   iParams.firstChannel = 0; // TODO: flexible channel count
 
   oParams.deviceId = outID;
@@ -823,13 +942,23 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
   options.flags = RTAUDIO_NONINTERLEAVED;
   // options.streamName = BUNDLE_NAME; // JACK stream name, not used on other streams
 
-  mBufIndex = 0;
   mSamplesElapsed = 0;
   mSampleRate = static_cast<double>(sr);
   mVecWait = 0;
   mAudioEnding = false;
   mAudioDone = false;
-  
+
+  // (KernAmp fix, 2026-12-09, round 3) the block-carry buffers: every buffer AppProcess sees
+  // belongs to us (see ProcessAudioBlock) -- sized for the plug-in's channel counts
+  const int nins = GetPlug()->MaxNChannels(ERoute::kInput);
+  const int nouts = GetPlug()->MaxNChannels(ERoute::kOutput);
+  mPendingIn.assign((size_t)nins * APP_SIGNAL_VECTOR_SIZE, 0.0);
+  mBlockOut.assign((size_t)nouts * APP_SIGNAL_VECTOR_SIZE, 0.0);
+  mEmitRing.assign((size_t)nouts * 8 * APP_SIGNAL_VECTOR_SIZE, 0.0);
+  mPendingCount = mEmitHead = mEmitCount = 0;
+  mPrimeHold = kPrimeUndecided;
+  mFirstBlock = true;
+
   mIPlug->SetBlockSize(APP_SIGNAL_VECTOR_SIZE);
   mIPlug->SetSampleRate(mSampleRate);
   mIPlug->OnReset();
@@ -851,8 +980,8 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
   {
     mInputBufPtrs.Add(nullptr); //will be set in callback
   }
-    
-  for (int i = 0; i < oParams.nChannels; i++)
+
+  for (int i = 0; i < GetPlug()->MaxNChannels(ERoute::kOutput); i++)
   {
     mOutputBufPtrs.Add(nullptr); //will be set in callback
   }
@@ -966,13 +1095,25 @@ bool IPlugAPPHost::InitAudioExclusive()
   mBufferSize = mWasapi->BufferFrames();
   mState.mAudioSR = mWasapi->SampleRate();
   mDeviceInChans = (mWasapi->HasInput() && mWasapi->InputChannels() > 0) ? mWasapi->InputChannels() : 0;
-  mSilentIn.assign(APP_SIGNAL_VECTOR_SIZE, 0.0);
 
-  mBufIndex = 0;
   mSamplesElapsed = 0;
   mVecWait = 0;
   mAudioEnding = false;
   mAudioDone = false;
+
+  // (KernAmp fix, 2026-12-09, round 3) the block-carry buffers (see ProcessAudioBlock): the
+  // exclusive engine ticks with mBufferFrames - padding frames -- any number, never a multiple
+  // of the signal vector -- so its blocks ride through these too
+  {
+    const int nins = GetPlug()->MaxNChannels(ERoute::kInput);
+    const int nouts = GetPlug()->MaxNChannels(ERoute::kOutput);
+    mPendingIn.assign((size_t)nins * APP_SIGNAL_VECTOR_SIZE, 0.0);
+    mBlockOut.assign((size_t)nouts * APP_SIGNAL_VECTOR_SIZE, 0.0);
+    mEmitRing.assign((size_t)nouts * 8 * APP_SIGNAL_VECTOR_SIZE, 0.0);
+    mPendingCount = mEmitHead = mEmitCount = 0;
+    mPrimeHold = kPrimeUndecided;
+    mFirstBlock = true;
+  }
 
   mInputBufPtrs.Empty();
   mOutputBufPtrs.Empty();
@@ -1084,18 +1225,28 @@ void IPlugAPPHost::RefreshDeviceCache()
 
   if (mState.mAudioDriverType == kDeviceWASAPIEx)
   {
-    // the exclusive engine's own enumeration (its own COM objects, no RtAudio involved)
+    // the exclusive engine's own enumeration (its own COM objects, no RtAudio involved).
+    // (KernAmp addition, 2026-12-09, round 3) "Default Device" leads both lists -- the same
+    // pseudo-entry DirectSound has always offered -- so the stream can follow the OS default.
     for (bool input : {true, false})
     {
       std::string defaultName;
       std::vector<AudioDeviceListEntry>& dst = input ? inList : outList;
+      {
+        AudioDeviceListEntry e;
+        e.mName = "Default Device";
+        e.mIsDefault = true;
+        e.mChannels = 2;   // the engine negotiates one or two; the UI shows what it will ask for
+        e.mSampleRates = {44100, 48000, 88200, 96000, 176400, 192000};
+        dst.push_back(e);
+      }
       const auto names = WasapiExclusiveStream::EnumDeviceNames(input, &defaultName);
       for (const auto& n : names)
       {
         AudioDeviceListEntry e;
         e.mName = n;
         e.mIsDefault = (n == defaultName);
-        e.mChannels = 2;   // the engine negotiates one or two; the UI shows what it will ask for
+        e.mChannels = 2;
         e.mSampleRates = {44100, 48000, 88200, 96000, 176400, 192000};
         dst.push_back(e);
       }
@@ -1106,6 +1257,24 @@ void IPlugAPPHost::RefreshDeviceCache()
     for (bool input : {true, false})
     {
       std::vector<AudioDeviceListEntry>& dst = input ? inList : outList;
+      // (KernAmp addition, 2026-12-09, round 3) WASAPI shared gets the same "Default Device"
+      // entry (resolved to the current OS default at Apply time), like the exclusive list.
+      // DirectSound's list already shows RtAudio's own default entries, so only WASAPI does.
+      if (mState.mAudioDriverType == kDeviceWASAPI)
+      {
+        const std::optional<uint32_t> defId = input ? mDefaultInputDev : mDefaultOutputDev;
+        if (defId)
+        {
+          RtAudio::DeviceInfo info = mDAC->getDeviceInfo(*defId);
+          AudioDeviceListEntry e;
+          e.mName = "Default Device";
+          e.mIsDefault = true;
+          e.mChannels = input ? (int)info.inputChannels : (int)info.outputChannels;
+          for (uint32_t sr : info.sampleRates)
+            e.mSampleRates.push_back((int)sr);
+          dst.push_back(e);
+        }
+      }
       for (uint32_t id : (input ? mAudioInputDevIDs : mAudioOutputDevIDs))
       {
         RtAudio::DeviceInfo info = mDAC->getDeviceInfo(id);
@@ -1152,10 +1321,17 @@ std::vector<int> IPlugAPPHost::GetSampleRateListLocked() const
     return out;
 
   std::optional<uint32_t> inID, outID;
-  for (uint32_t id : mAudioInputDevIDs)
-    if (GetAudioDeviceName(id) == mState.mAudioInDev.Get()) { inID = id; break; }
-  for (uint32_t id : mAudioOutputDevIDs)
-    if (GetAudioDeviceName(id) == mState.mAudioOutDev.Get()) { outID = id; break; }
+  // "Default Device" (the WASAPI lists' first entry) resolves to the current OS default
+  if (IsDefaultDeviceName(mState.mAudioInDev.Get()) && mDefaultInputDev)
+    inID = mDefaultInputDev;
+  if (IsDefaultDeviceName(mState.mAudioOutDev.Get()) && mDefaultOutputDev)
+    outID = mDefaultOutputDev;
+  if (!inID)
+    for (uint32_t id : mAudioInputDevIDs)
+      if (GetAudioDeviceName(id) == mState.mAudioInDev.Get()) { inID = id; break; }
+  if (!outID)
+    for (uint32_t id : mAudioOutputDevIDs)
+      if (GetAudioDeviceName(id) == mState.mAudioOutDev.Get()) { outID = id; break; }
 
   if (!inID || !outID)
     return out;
@@ -1206,18 +1382,23 @@ bool IPlugAPPHost::SetAudioDriverType(uint32_t driverType)
   // first devices of the new driver, like the old dialog did
   if (mState.mAudioDriverType == kDeviceWASAPIEx)
   {
-    const auto ins = WasapiExclusiveStream::EnumDeviceNames(true);
-    const auto outs = WasapiExclusiveStream::EnumDeviceNames(false);
-    if (!outs.empty())
-      mState.mAudioOutDev.Set(outs[0].c_str());
-    if (!ins.empty())
-      mState.mAudioInDev.Set(ins[0].c_str());
+    // (KernAmp fix, 2026-12-09, round 3) "Default Device": follows the OS default endpoint
+    mState.mAudioOutDev.Set("Default Device");
+    mState.mAudioInDev.Set("Default Device");
   }
   else if (mDAC)
   {
-    if (mAudioOutputDevIDs.size())
+    if (mState.mAudioDriverType == kDeviceWASAPI)
+    {
+      // (KernAmp fix, 2026-12-09, round 3) same entry, shared mode
+      if (mDefaultOutputDev)
+        mState.mAudioOutDev.Set("Default Device");
+      if (mDefaultInputDev)
+        mState.mAudioInDev.Set("Default Device");
+    }
+    if (mAudioOutputDevIDs.size() && !IsDefaultDeviceName(mState.mAudioOutDev.Get()))
       mState.mAudioOutDev.Set(GetAudioDeviceName(mAudioOutputDevIDs[0]).c_str());
-    if (mState.mAudioDriverType != kDeviceASIO && mAudioInputDevIDs.size())
+    if (mState.mAudioDriverType != kDeviceASIO && mAudioInputDevIDs.size() && !IsDefaultDeviceName(mState.mAudioInDev.Get()))
       mState.mAudioInDev.Set(GetAudioDeviceName(mAudioInputDevIDs[0]).c_str());
     if (mState.mAudioDriverType == kDeviceASIO && mAudioOutputDevIDs.size())
       mState.mAudioInDev.Set(GetAudioDeviceName(mAudioOutputDevIDs[0]).c_str());

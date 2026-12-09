@@ -24,7 +24,7 @@ few seconds the status line reads "ready". You can also load your own .kipr / .k
 
 Settings and imported data are kept here, and every instance shares them:
   macOS:   ~/Library/Application Support/KernAmp/
-  Windows: %APPDATA%\KernAmp\
+  Windows: %LOCALAPPDATA%\KernAmp\
 
 
 Installing on macOS (macOS 10.15 or newer; Apple silicon and Intel)
@@ -56,12 +56,14 @@ The standalone app (no DAW needed)
 3. Pick your audio devices under the gear key at the top right (or Ctrl+,): the preferences page is drawn
    like the front panel itself. Driver: WASAPI (shared mode), WASAPI (exclusive mode -- the device runs at
    its own format with no mixing, if you want the lowest latency and nothing else playing), DirectSound or
-   ASIO. Pick the output and input device, the sample rate and the buffer size, then Apply (the key lights
-   while a change is waiting); MIDI inputs take effect on click.
+   ASIO. The WASAPI lists start with "Default Device" -- it follows whatever Windows has as the sound
+   default, so switching your default headset needs no re-pick here. Pick the output and input device, the
+   sample rate and the buffer size, then Apply (the key lights while a change is waiting); MIDI inputs take
+   effect on click.
 
 The window has its own title bar (drawn in the panel's design): drag it to move, its edges to resize,
 double-click to maximize; the close key turns red on hover. The app and the plug-in share their settings
-(the imported firmware and rigs) under %APPDATA%\KernAmp\. The executable is not code-signed; SmartScreen
+(the imported firmware and rigs) under %LOCALAPPDATA%\KernAmp\. The executable is not code-signed; SmartScreen
 may warn on the first start ("More info" > "Run anyway").
 
 The VST3 plug-in (for your DAW)

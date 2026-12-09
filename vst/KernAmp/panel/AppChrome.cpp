@@ -217,20 +217,42 @@ void AppTitleBar::Draw(IGraphics& g)
     nvgFillColor(vg, nvgRGBAf(1, 1, 1, 0.6f)); nvgFill(vg);
   }
   {
-    // (KernAmp fix, 2026-12-09, round 2) the wordmark was drawn glyph by glyph (for the faux
-    // bold + tracking), which drops every kerning pair: Roboto kerns "Ke" and "rn" tighter
-    // than average, so without those pairs the mark read unevenly ("K e r n  A M P", the
-    // round-2 screenshot). Drawing the whole word in one DrawText call keeps the font's own
-    // kerning; the faux bold stays (three passes around the same measured rect); the tracking
-    // is gone by design -- the font's own spacing is the correct one.
+    // (KernAmp fix, 2026-12-09, round 3) the wordmark, third try. Round 1 drew it glyph by glyph
+    // with a fixed pitch, which dropped every kerning pair ("K e r n  A M P"). Round 2 drew the
+    // whole word in one call -- the font's own kerning, but the round-3 screenshot showed that
+    // reads too tight: Roboto kerns "Ke" and "rn" so close the strokes seem to overlap. Round 3
+    // keeps the kerning but adds a small uniform tracking: every glyph is placed at the pen
+    // position the kerned string gives it (the measured width of the prefix up to it), and a
+    // hair of letterspacing opens every gap by the same amount -- the kern pairs stay tighter
+    // than the wide ones, nothing overlaps, and the mark reads as one word.
     const IColor print(232, 230, 231, 232);
     const IText t(12.5f, print, "Roboto-Regular", EAlign::Near, EVAlign::Middle);
     const char* word = "KernAMP";
     const float x0 = mRECT.L + 30.f;
-    IRECT m;
-    g.MeasureText(t, word, m);
-    const IRECT wordRect(x0, mRECT.T, x0 + m.W() + 2.f, mRECT.B);
-    boldText(g, t, word, wordRect, 0.4f);
+    const size_t n = strlen(word);
+    std::vector<float> pen(n + 1);
+    pen[0] = 0.f;
+    for (size_t i = 1; i <= n; ++i)
+    {
+      char pref[9];
+      memcpy(pref, word, i); pref[i] = 0;
+      IRECT m;
+      g.MeasureText(t, pref, m);
+      pen[i] = m.W();   // the kerned pen position after glyph i-1
+    }
+    float track = 0.95f;   // between the font's raw kerning (overlaps) and a fixed pitch ("K e r n")
+#ifdef KERNAMP_CHROME_PREVIEW
+    if (const char* e = getenv("KERNAMP_TRACK"))   // the render harness tries values
+      track = (float)atof(e);
+#endif
+    float x = x0;
+    for (size_t i = 0; i < n; ++i)
+    {
+      const float adv = (pen[i + 1] - pen[i]) + track;
+      char ch[2] = {word[i], 0};
+      boldText(g, t, ch, IRECT(x, mRECT.T, x + adv + 4.f, mRECT.B), 0.4f);
+      x += adv;
+    }
     // the model line under the name, like a rack unit's label
     const IText sub(8.5f, IColor(200, 178, 182, 186), "Roboto-Regular", EAlign::Near, EVAlign::Middle);
     g.DrawText(sub, "DSP56720 PROFILER ENGINE", IRECT(x0, mRECT.T + 21.5f, x0 + 220.f, mRECT.B));
@@ -716,7 +738,7 @@ void AppSettingsView::Draw(IGraphics& g)
              "MIDI input takes effect on click; audio changes apply on Apply",
              IRECT(L + 660, T + 389, R - kPad, T + 404));
   g.DrawText(IText(11.f, kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
-             "settings are kept in %APPDATA%\\KernAmp\\settings.ini",
+             "settings are kept in %LOCALAPPDATA%\\KernAmp\\settings.ini",
              IRECT(L + 660, T + 404, R - kPad, T + 406));
 
   g.DrawRect(kLine, mRECT);

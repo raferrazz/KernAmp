@@ -359,7 +359,6 @@ private:
   uint32_t mSamplesElapsed = 0;
   std::atomic<uint32_t> mVecWait {0};   // (KernAmp fix, 2026-12-09) read by CloseAudio while the audio thread writes it
   uint32_t mBufferSize = 512;
-  uint32_t mBufIndex = 0; // index for signal vector, loops from 0 to mSigVS
   bool mExiting = false;
   std::atomic<bool> mAudioEnding {false};   // set by the UI thread, read in the audio callback
   std::atomic<bool> mAudioDone {false};     // set by the audio callback, read by CloseAudio
@@ -380,10 +379,37 @@ private:
   
   WDL_PtrList<double> mInputBufPtrs;
   WDL_PtrList<double> mOutputBufPtrs;
-  // KernAmp patch (vst/patches/iplug2-app-input-channels.patch): the input channels opened on the device (at most
-  // the plug-in's), and a silent signal vector for the plug-in inputs beyond them
+  // KernAmp patch (vst/patches/iplug2-app-input-channels.patch): the input channels opened on
+  // the device (at most the plug-in's) -- the plug-in's inputs beyond them are zero-filled
   int mDeviceInChans = 0;
-  std::vector<double> mSilentIn;
+
+  // (KernAmp fix, 2026-12-09, round 3 -- the 0.1.4 crash dumps) The plug-in processes
+  // APP_SIGNAL_VECTOR_SIZE (64) frames at a time, but the device delivers whatever it likes:
+  // RtAudio's WASAPI worker calls back with the negotiated period (480 at 48 kHz, 441 at
+  // 44.1 kHz -- NOT a multiple of 64), the exclusive engine ticks with mBufferFrames - padding,
+  // and even DirectSound runs the "96" buffer option. The old chunking ran AppProcess with
+  // pointers anchored INSIDE the device buffer at every 64-frame boundary; when 64 did not
+  // divide the block, the last call wrote up to 63 frames past the buffer -- for the last
+  // channel, past the end of RtAudio's malloc'd userBuffer. A 480-frame WASAPI block stomped
+  // 256 bytes of heap EVERY callback: the heap-corruption / AudioSes-RPC crash dumps.
+  // The frames now flow through internal buffers, and AppProcess only ever sees buffers that
+  // belong to us:
+  //   pIn  -> mPendingIn (assembled until a 64-frame block is complete)
+  //   block -> AppProcess -> mBlockOut -> the device pOut, the tail via mEmitRing (a small
+  //   FIFO the next callback drains first -- when the block did not fit, e.g. blocks smaller
+  //   than 64).
+  std::vector<double> mPendingIn;    // nins * APP_SIGNAL_VECTOR_SIZE, the block being assembled
+  std::vector<double> mBlockOut;     // nouts * APP_SIGNAL_VECTOR_SIZE, the block just processed
+  std::vector<double> mEmitRing;     // nouts * 8 * APP_SIGNAL_VECTOR_SIZE, produced -> device FIFO
+  uint32_t mPendingCount = 0;        // frames assembled in mPendingIn
+  uint32_t mEmitHead = 0;            // ring read position (frames)
+  uint32_t mEmitCount = 0;           // frames in the ring
+  bool mFirstBlock = true;           // fade the first produced block in
+  // the one-time priming hold (see ProcessAudioBlock): kPrimeUndecided until the first
+  // callback decides it; then one signal vector while the device blocks are not multiples of
+  // the signal vector, released after the first delivered callback
+  static constexpr uint32_t kPrimeUndecided = 0xFFFFFFFFu;
+  uint32_t mPrimeHold = kPrimeUndecided;
   
   friend class IPlugAPP;
 };
