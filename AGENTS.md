@@ -517,6 +517,30 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
      被吞掉，关闭用 `PostMessage(WM_CLOSE)`（键自己的 mouse-up 还在栈上时同步销毁窗口会重入）。
   经典原生对话框保留为其它插件的默认（`IPlugAPP_dialog.cpp`），驱动组合框的字符串按 **驱动 ID 序**（DS/ASIO/WASAPI/
   WASAPI excl）加——组合框的索引就是驱动 ID，之前按显示顺序加会把 1 号 ASIO 选成 WASAPI。
+- Windows 独立版 0.1.6 / 0.1.7（2026-12-09/10）：采样率音色修复、图标、CI 修复。
+  - **0.1.6：宿主采样率变化后音色 / 音高漂移**（所有者报告"不同采样率 pitch/character 不同，44.1 kHz 明显 boomier/muddy"）。
+    根因不在重采样器（`resampler_test` 逐项过），而是插件只在引擎启动时捕获一次采样率：设置页重开流（换驱动 / 换率 / Apply / Reset）
+    不重启插件，重采样器一直用旧比率转换。从 48 kHz 切到 44.1：44.1 的流被按 48→44.1 折算 = 整体低 8.4%（约 −3 半音），
+    正是"boomy/muddy"。修复：每次 `OnReset`（app host 每次重配都调）重新捕获并重建重采样器；DAW 里把重采样器的群延迟报进
+    报告延迟，延迟补偿的宿主对得上。0.1.6 里加的 `SetAppWindowIcons`（窗口 WM_SETICON 大/小两尺寸）也是这轮。
+  - **0.1.7：CI `small` 编译错误**。`SetAppWindowIcons` 的局部变量名 `small` 撞上 Windows SDK `rpcndr.h` 的
+    `#define small char`（MIDL 伪修饰符）——MSVC/clang-cl 下 `HICON small` 展开成 `HICON char`，`KernAmp-app.vcxproj` 直接
+    编译失败；本地 MinGW 的 rpcndr.h 不定义它，所以本地构建从来没红过。改名 `hIconBig` / `hIconSm`。全部自有源码（core/、
+    vst/KernAmp/、vst/overrides/）审计过，其余 WinSDK 宏名（small/hyper/boolean/near/far/interface）只出现在注释里。
+    顺带两处清理：`IPlugAPP_main.cpp` 的 `GetProcAddress` 结果显式 `(void *)(INT_PTR)` cast（函数指针→`void*` 是不合法 C++，
+    clang-cl 放行、MinGW 报错，统一成两边都合法的写法）；`IPlugAPP_host.h` 一行 `#include` 尾部的行内注释挪到上一行
+    （"extra tokens at end of #include" 警告）。这五个 APP override 文件都过 MinGW 语法检查（scripts/qa_syntax_check.sh，QA 本地
+    工具，不入库）。
+  - **0.1.7：应用图标换成 GAIN 旋钮 + LED 环**（所有者 2026-12-10 要求，替换 0.1.6 的 amp-head 设计："something simple
+    like just the Knob with the LEDs around it from the UI"）。图标从 UI 自己的绘制代码渲染：`tools/render_knob_icon.cpp`
+    把 `RackPanel::DrawKnob` 对 GAIN 旋钮定义（`kKnobs[4]`：d=52、ring、无刻度）的绘制操作逐字移植（十瓣帽、黑色裙边、
+    位置标记、11 颗 LED 环、`green(0.78, 0.55)`，PWM 亮度冻结 1），用仓库 iPlug2 树的 NanoVG GL2 在 Xvfb 下离屏渲染。
+    GLX 读不回 alpha 通道：黑、白背景各渲一帧，按 `P = a·F + (1−a)·B` 逐像素解出精确 RGBA（真透明背景，不是从截图抠的）。
+    `tools/gen_app_icon.py` 合并两帧、预乘域 LANCZOS 缩样（避免绿色 LED 边缘出晕边）、16/20 px 用 PIL 像素级扁平变体
+    （8× 超采样后箱滤波；渐变和辉光在这个尺寸只剩泥）、24/32/48 px 由渲染器原生出图并带尺寸旋钮（`--led` 加大 LED、
+    `--glow` 收紧辉光——16 px 时 3.2× 半径的辉光恰好等于 LED 间距，会把整环糊成一条），打包 8 尺寸 .ico
+    （16/20/24/32/48/64/128/256，PNG 条目）和 .icns。取值 v=0.64：7 颗亮、标记过 12 点右侧，与面板截图一致。
+    两个工具都在 `tools/` 入库（渲染器头注释里写了本地构建法，CI 不构建它）。
 - DSP Info 页（底栏按钮）：固件版本、DSP 构建日期（X/Versions.xml）、段文件 MD5、引擎设置、实时帧数 / MIPS / DSP 负载 / 寄存器。
   实时值由音频线程在两个 block 之间快照（seqlock），UI 不直接碰运行中的核心。
 - 旋钮都是无限位编码器（和真机一样）：旋钮帽随手转动，标记不代表数值；TYPE / BROWSE 按格步进。

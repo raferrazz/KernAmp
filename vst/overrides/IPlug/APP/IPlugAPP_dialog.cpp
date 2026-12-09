@@ -536,13 +536,16 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
 // exe resource (LoadImage with LR_SHARED): not to be destroyed.
 static void SetAppWindowIcons(HWND hwndDlg)
 {
+  // (KernAmp 2026-12-10) Note: avoid the identifier `small` here -- the Windows SDK's rpcndr.h
+  // `#define`s `small` to `char` under MSVC/clang-cl (MIDL pseudo-modifier), which turned
+  // `HICON small` into `HICON char` and broke the CI build (local MinGW does not define it).
   HINSTANCE hInst = GetModuleHandle(nullptr);
-  if (HICON big = (HICON)LoadImage(hInst, MAKEINTRESOURCE(IDI_ICON1), IMAGE_ICON,
-                                  GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED))
-    SendMessage(hwndDlg, WM_SETICON, ICON_BIG, (LPARAM)big);
-  if (HICON small = (HICON)LoadImage(hInst, MAKEINTRESOURCE(IDI_ICON1), IMAGE_ICON,
-                                     GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED))
-    SendMessage(hwndDlg, WM_SETICON, ICON_SMALL, (LPARAM)small);
+  if (HICON hIconBig = (HICON)LoadImage(hInst, MAKEINTRESOURCE(IDI_ICON1), IMAGE_ICON,
+                                       GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED))
+    SendMessage(hwndDlg, WM_SETICON, ICON_BIG, (LPARAM)hIconBig);
+  if (HICON hIconSm = (HICON)LoadImage(hInst, MAKEINTRESOURCE(IDI_ICON1), IMAGE_ICON,
+                                       GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED))
+    SendMessage(hwndDlg, WM_SETICON, ICON_SMALL, (LPARAM)hIconSm);
 }
 
 static void ClientResize(HWND hWnd, int width, int height)

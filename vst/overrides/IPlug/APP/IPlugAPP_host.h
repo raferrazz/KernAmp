@@ -51,7 +51,8 @@
   #include <windowsx.h>
   #include <commctrl.h>
   #include <shlobj.h>
-  #include "IPlugAPP_wasapi.h"   # KernAmp addition (2026-12-09): exclusive-mode WASAPI engine
+  // KernAmp addition (2026-12-09): exclusive-mode WASAPI engine
+  #include "IPlugAPP_wasapi.h"
   #define DEFAULT_INPUT_DEV "Default Device"
   #define DEFAULT_OUTPUT_DEV "Default Device"
 #elif defined(OS_MAC)

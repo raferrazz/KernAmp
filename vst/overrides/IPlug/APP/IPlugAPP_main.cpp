@@ -189,7 +189,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpszCmdPa
     if (!__SetProcessDpiAwarenessContext)
     {
       HINSTANCE h = LoadLibrary("user32.dll");
-      if (h) *(void **)&__SetProcessDpiAwarenessContext = GetProcAddress(h, "SetProcessDpiAwarenessContext");
+      // (KernAmp 2026-12-10) explicit cast: FARPROC -> void* is ill-formed C++ without it; the
+      // MSVC/clang-cl CI toolchain accepted the implicit conversion, MinGW (the local QA
+      // cross-check) does not.
+      if (h) *(void **)&__SetProcessDpiAwarenessContext = (void *)(INT_PTR)GetProcAddress(h, "SetProcessDpiAwarenessContext");
       if (!__SetProcessDpiAwarenessContext)
         *(void **)&__SetProcessDpiAwarenessContext = (void*)(INT_PTR)1;
     }
