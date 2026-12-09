@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Zamphenom and KernAmp contributors. GPLv3 or later (see LICENSE).
 #include "EffectButtonsView.h"
 
+#include "BottomBar.h"
 #include "IGraphics.h"
 
 namespace kernamp {
@@ -33,23 +34,20 @@ int EffectButtonsView::keyAt(float x, float y) const {
 
 void EffectButtonsView::Draw(IGraphics& g) {
   const int page = m_engine.EffectButtonPage();
+  // the group's silkscreen label, like the other bottom-bar groups
+  DrawSilkscreenLabel(g, "REMOTE", IRECT(mRECT.L, mRECT.T, mRECT.R, mRECT.T + 13.f), 8.5f);
   for (int i = 0; i < 4; ++i) {
-    const IRECT r = keyRect(i);
+    const IRECT cell = keyRect(i);
+    // the key face: the lower part of the cell, as PanelButtonControl lays it out
+    const IRECT face(cell.L, cell.B - 23.f, cell.R, cell.B - 2.f);
     const bool editing = page == i, down = m_down == i;
-    g.FillRoundRect(down ? IColor(255, 70, 74, 84) : IColor(255, 34, 36, 40), r, 4.f);
-    g.DrawRoundRect(editing ? IColor(255, 255, 165, 0) : IColor(255, 80, 84, 94), r, 4.f, nullptr, editing ? 2.f : 1.f);
+    DrawRubberKey(g, face, nullptr, editing ? 1.f : 0.f, down, 10.5f);
     const RackEngine::FxLed led = m_engine.EffectButtonLed(i);
     m_drawn[(size_t)i] = led;
-    const IColor c(255, (int)((led.rgb >> 16) & 0xFF), (int)((led.rgb >> 8) & 0xFF), (int)(led.rgb & 0xFF));
-    const float cx = r.L + 10.f, cy = r.MH(), rad = 4.f;
-    if (led.on) {
-      g.FillCircle(IColor(70, c.R, c.G, c.B), cx, cy, rad + 3.f);   // glow
-      g.FillCircle(c, cx, cy, rad);
-    } else {
-      g.FillCircle(IColor(255, 50, 52, 58), cx, cy, rad);
-    }
-    g.DrawText(IText(12.f, COLOR_WHITE, "Roboto-Regular", EAlign::Center, EVAlign::Middle), kRoman[i],
-               IRECT(r.L + 16.f, r.T, r.R, r.B));
+    // a domed LED in the key face, like the panel's, with the target module's colour
+    DrawKeyLed(g, face.L + 9.5f, face.MH(), 3.4f, led.on, led.rgb);
+    g.DrawText(IText(10.5f, IColor(255, 30, 32, 33), "Roboto-Regular", EAlign::Center, EVAlign::Middle), kRoman[i],
+               IRECT(face.L + 14.f, face.T, face.R - 3.f, face.B));
   }
   m_drawnPage = page;
 }

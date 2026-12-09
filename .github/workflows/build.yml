@@ -1,4 +1,4 @@
-# Build KernAmp for macOS (universal VST3 + app) and Windows x64 (VST3), run the tests that need no firmware,
+# Build KernAmp for macOS (universal VST3 + app) and Windows x64 (VST3 + standalone app), run the tests that need no firmware,
 # and package one zip per platform. Pushing a tag vX.Y.Z (or vX.Y.Z-something, a pre-release) also publishes
 # both zips as a GitHub release; the tag must match tools/set_version.py --check.
 #
@@ -183,7 +183,7 @@ jobs:
         run: >
           bash .github/scripts/run-logged.sh "Windows build"
           cmake --build build/vst --config Release
-          --target KernAmp-vst3 dsp56kTestRunner resampler_test rm_net_test
+          --target KernAmp-vst3 KernAmp-app dsp56kTestRunner resampler_test rm_net_test
           -- -m -v:m -nologo
 
       - name: Engine unit tests (x86-64 JIT)
@@ -216,14 +216,24 @@ jobs:
           fi
           "$dumpbin" -nologo -exports "$dll" | grep -q GetPluginFactory || { echo "::error::$dll does not export GetPluginFactory"; exit 1; }
           rm -f deps.txt
+          # the standalone app: KernAmp.exe, static CRT like the DLL, GUI subsystem (no console window)
+          exe="build/vst/out/KernAmp.exe"
+          test -f "$exe"
+          "$dumpbin" -nologo -dependents "$exe" | tee deps.txt
+          if grep -i -E 'vcruntime|msvcp|ucrtbase|api-ms-win-crt' deps.txt; then
+            echo "::error::$exe needs the Visual C++ runtime (expected the static CRT)"
+            exit 1
+          fi
+          rm -f deps.txt
           stage="dist/stage"
           mkdir -p "$stage"
           cp -R "$vst" "$stage/KernAmp.vst3"
+          cp "$exe" "$stage/KernAmp.exe"
           sed -e "s|@VERSION@|${{ needs.version.outputs.package }}|" -e "s|@COMMIT@|$GITHUB_SHA|" vst/dist/README.txt > "$stage/README.txt"
           cp LICENSE "$stage/LICENSE.txt"
           # CRLF for Notepad
           sed -i 's/$/\r/' "$stage/README.txt" "$stage/LICENSE.txt"
-          (cd "$stage" && 7z a -tzip -mx=9 "../$PACKAGE.zip" KernAmp.vst3 README.txt LICENSE.txt)
+          (cd "$stage" && 7z a -tzip -mx=9 "../$PACKAGE.zip" KernAmp.vst3 KernAmp.exe README.txt LICENSE.txt)
           7z l "dist/$PACKAGE.zip" | tail -n 3
           sha256sum "dist/$PACKAGE.zip"
 
@@ -277,7 +287,7 @@ jobs:
           | Download | Contents |
           |---|---|
           | \`KernAmp-$PACKAGE-macOS-universal.zip\` | VST3 + standalone app, Apple silicon and Intel, macOS 10.15 or newer |
-          | \`KernAmp-$PACKAGE-Windows-x64.zip\` | VST3, 64-bit Windows |
+          | \`KernAmp-$PACKAGE-Windows-x64.zip\` | VST3 + standalone app (KernAmp.exe), 64-bit Windows |
 
           The builds are not signed with a Developer ID or notarized (macOS) and not code-signed (Windows). On macOS, remove the quarantine flag after copying: \`xattr -dr com.apple.quarantine <path to KernAmp.vst3 / KernAmp.app>\`. The README.txt in each zip has the install steps.
 

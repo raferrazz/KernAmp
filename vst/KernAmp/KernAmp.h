@@ -25,6 +25,8 @@
 #include "KernAmpConfig.h"
 #include "panel/RackEngine.h"
 #include "panel/RackPanel.h"
+#include "panel/BottomBar.h"
+#include "panel/AppChrome.h"   // the standalone app's own chrome (empty outside the Windows app)
 #include "panel/RigManagerView.h"
 #include "panel/DspInfoView.h"
 #include "panel/EffectButtonsView.h"
@@ -78,7 +80,8 @@ enum EControlTags
   kCtrlSizeBtn,   // "Size" button: window scale menu
   kCtrlRmLinkBtn, // "RM Link" button: Rig Manager network device on / off (this instance)
   kCtrlFxButtons, // effect buttons I-IIII (the Remote's), with LEDs; right-click: assignment page
-  kCtrlSegmentsBtn // "Segments..." button: the folder with the user's DSP segment files
+  kCtrlSegmentsBtn, // "Segments..." button: the folder with the user's DSP segment files
+  kCtrlAppSettings  // the standalone app's in-canvas preferences page (Windows app only)
 };
 
 using namespace iplug;
@@ -140,6 +143,11 @@ private:
 #if IPLUG_EDITOR
   void OnParentWindowResize(int width, int height) override;   // host size -> scale of the fixed layout
   bool ConstrainEditorResize(int& w, int& h) const override;   // keep 1400:440
+#endif
+#if defined(APP_API) && defined(_WIN32)
+  void ToggleAppSettings();          // the gear / Ctrl+,: the in-canvas preferences page
+  void RegisterChromeMetrics();      // tell the host where the custom title strip and its keys sit
+  void OnAppPreferencesRequested() override;   // the app asks for its preferences (was File > Preferences)
 #endif
   IPopupMenu mSizeMenu;
   void UpdateStatusText();

@@ -45,11 +45,42 @@ for p in "$HERE"/patches/iplug2-*.patch; do
   [ -e "$p" ] || continue
   if git -C "$IPLUG2_DIR" apply --reverse --check "$p" 2>/dev/null; then
     echo "already applied: $(basename "$p")"
-  else
+  elif git -C "$IPLUG2_DIR" apply --check "$p" 2>/dev/null; then
     git -C "$IPLUG2_DIR" apply "$p"
     echo "applied: $(basename "$p")"
+  else
+    # Neither direction applies: the override files (copied from a tree that already carried the
+    # patch) hold the same change with different context. Accept that state when the patch's
+    # marker is in place, so re-running bootstrap on a prepared tree is a no-op.
+    marker=""
+    case "$(basename "$p")" in
+      iplug2-app-input-channels.patch)        marker="IPlug/APP/IPlugAPP_host.h:mDeviceInChans" ;;
+      iplug2-nanovg-mtl-mipmap-nowait.patch)  marker="Dependencies/IGraphics/MetalNanoVG/src/nanovg_mtl.m:no waitUntilCompleted" ;;
+    esac
+    if [ -n "$marker" ] && grep -qF "${marker#*:}" "$IPLUG2_DIR/${marker%%:*}" 2>/dev/null; then
+      echo "already applied (present via the overrides): $(basename "$p")"
+    else
+      echo "ERROR: $(basename "$p") does not apply and its change is not in the tree" >&2
+      exit 1
+    fi
   fi
 done
+
+echo "== iPlug2 file overrides (vst/overrides/) =="
+# Full-file replacements for the pinned iPlug2 (safer than patches for large changes: no diff
+# format, byte-exact copies). Applied after the patches; files that don't exist yet in the
+# checkout are new (the WASAPI engine).
+if [ -d "$HERE/overrides" ]; then
+  # shellcheck disable=SC2044
+  for f in $(cd "$HERE/overrides" && find . -type f | sed 's|^\./||'); do
+    target="$IPLUG2_DIR/$f"
+    mkdir -p "$(dirname "$target")"
+    cp "$HERE/overrides/$f" "$target"
+    echo "overridden: $f"
+  done
+else
+  echo "no overrides directory"
+fi
 
 echo "== VST3 SDK =="
 # iPlug2's Scripts/cmake/VST3.cmake expects the SDK unpacked at:

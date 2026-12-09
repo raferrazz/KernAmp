@@ -6,7 +6,8 @@ KernAmp emulates the Motorola DSP56720 that does the audio processing inside a K
 fixed-point chip from the DSP56300 family, and KernAmp emulates it instruction by instruction. On that chip it
 runs the Profiler's original DSP program. Nothing is modelled: the amp, cabinet and effects you hear are computed
 by the firmware's own code. Around the emulated DSP, KernAmp takes over the jobs of the Profiler's ARM processor:
-loading rigs, the front panel and MIDI. That makes your rigs playable in a DAW.
+loading rigs, the front panel and MIDI. That makes your rigs playable in a DAW -- or in the standalone app, with
+no DAW or plug-in host needed.
 
 > **Bring your own firmware.** This repository contains no Kemper firmware, DSP program, rigs or audio, and the
 > plug-in downloads none. To run it you need the update file of a Profiler OS (see [What you need](#what-you-need)).
@@ -82,7 +83,10 @@ KernAmp is a working prototype. It is played on macOS, and the Windows build has
   At 48 kHz the resampler adds about 2.35 ms more. None of this is reported to the host yet.
 - **Platforms:**
   - macOS (universal: arm64 + x86-64): VST3 and standalone app.
-  - Windows x64: VST3.
+  - Windows x64: VST3 and standalone app (`KernAmp.exe`). The app has its own title bar and
+    preferences page drawn like the front panel (no native dialogs): audio through WASAPI
+    (shared or exclusive mode), DirectSound or ASIO, MIDI inputs, all in the gear menu at the
+    top right (Ctrl+,).
   - Linux: the engine was first developed there. Current builds and the plug-in have not been tried.
   - Prebuilt zips for macOS and Windows are on the [Releases](https://github.com/HYP0x08/KernAmp/releases)
     page. You can also build it yourself (see [Building](#building)).
@@ -183,8 +187,10 @@ The builds are unsigned. If macOS quarantines a copy you moved from another mach
 ```bash
 cmake -S vst/KernAmp -B vst/KernAmp/build -G "Visual Studio 18 2026" -A x64 \
   -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_SUPPRESS_REGENERATION=ON
-cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3
+cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3 KernAmp-app
 ```
+
+`--target KernAmp-app` builds the standalone `KernAmp.exe` (no DAW needed).
 
 `-DCMAKE_SUPPRESS_REGENERATION=ON` matters for parallel builds. Without it, MSBuild's regeneration rules can
 race and fail with `MSB4018` / `MSB8066`. The native Visual Studio build has not been re-checked since the front
@@ -192,7 +198,8 @@ panel was added. The Windows builds in use so far are cross-compiled (below).
 
 **Windows, cross-compiled from macOS or Linux:** use clang-cl, lld-link and a Microsoft CRT / SDK laid out by
 [`xwin`](https://github.com/Jake-Shadle/xwin). The toolchain file has the instructions:
-[`vst/cmake/WindowsCrossClangCl.cmake`](vst/cmake/WindowsCrossClangCl.cmake).
+[`vst/cmake/WindowsCrossClangCl.cmake`](vst/cmake/WindowsCrossClangCl.cmake) -- the same command with
+`--target KernAmp-app` cross-compiles the standalone `KernAmp.exe`.
 
 ### Tests
 

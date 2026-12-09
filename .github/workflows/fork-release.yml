@@ -1,0 +1,47 @@
+# Fork helper (2026-12-08): publish the Windows zip built by the Build workflow on this branch as a
+# pre-release of this fork, so the standalone app has a public download URL. Narrow trigger: only the
+# ci/windows-standalone-app branch, plus manual dispatch -- merged into upstream it never fires.
+name: Fork release (Windows app)
+
+on:
+  workflow_run:
+    workflows: ["Build"]
+    types: [completed]
+    branches: [ci/windows-standalone-app]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish pre-release
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the artifacts of the triggering run
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          path: dist
+          github-token: ${{ github.token }}
+
+      - name: Publish the Windows zip as a pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          find dist -maxdepth 2 || true
+          zip="$(find dist -name 'KernAmp-*Windows-x64*.zip' | head -n 1)"
+          test -n "$zip" || { echo "::error::no Windows zip found"; exit 1; }
+          sha256sum "$zip"
+          tag="v0.1.1-standalone"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "$zip" --clobber
+          else
+            gh release create "$tag" "$zip" --prerelease --title "KernAmp 0.1.1 standalone (Windows app)" \
+              --notes "Windows x64: VST3 + **KernAmp.exe** standalone app (no DAW needed), built from ${SHA::7}. KernAmp contains no Kemper firmware: on first start click **Import kaos.bin...** with your own Profiler OS 14.2.1 / 14.2.2 update file."
+          fi

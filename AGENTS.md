@@ -482,6 +482,41 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   界面测试命令 `segments <dir>`）。
   底栏按钮的动作要经
   `SplashClickActionFunc`：`IVButtonControl` 从按下到点击动画结束一直显示"按下"，自定义动作不启动动画就会一直是橙色。
+- 底栏重画（2026-12-08，`panel/BottomBar.h/.cpp`）：整条底栏改用前面板自己的设计语言（`RackPanel.cpp` 的粉末涂层底盘、黑窝里的
+  橡胶键、丝印小组名、凹陷的深色状态窗），不再是一排普通 IVButtonControl。控制类仍是 iPlug2 的角色：
+  `kernamp::PanelButtonControl`（继承 IVButtonControl，动作 / `SetLabelStr` 调用点不变，`SetLit`/`SetEmphasis` 控制
+  背光：Live / RM Link 点亮，首次运行导入键缓慢呼吸）、`kernamp::StatusDisplayControl`（继承 ITextControl，`SetStr`
+  不变，`SetTone` 换文字颜色：ready 绿 / 未配置琥珀呼吸 / 失败琥珀）、`kernamp::ChassisBar`（底板背景）。
+  `DrawRubberKey` / `DrawKeyLed` / `DrawSilkscreenLabel` 也给 `EffectButtonsView` 用。几何全部在 1400×440 的
+  逻辑坐标里（和 `RackPanel` 一样），键面高 21、小组名 8.5、键面文字 10.5。绘制原语（shadow / fillRR / led）从
+  `RackPanel.cpp` 复制到 BottomBar.cpp 的匿名命名空间，面板本体不动。
+- Windows 独立版（2026-12-08）：`iplug_add_plugin` 本来就声明了 `FORMATS APP VST3`，Windows 只是一直没构建 / 没打包。
+  现在 CI 的 Windows 作业构建 `KernAmp-app` 并把 `out/KernAmp.exe`（静态 CRT，GUI 子系统，WASAPI/DS/ASIO 走 RtAudio，
+  MIDI 走 RtMidi）打进 zip；本地交叉编译（`vst/cmake/WindowsCrossClangCl.cmake`）同样 `--target KernAmp-app` 可出 exe。
+  Linux 交叉编译要注意 xwin 的 SDK 头文件 / 库是全小写，`Shlobj.h` / `WindowsX.h` / `Shlwapi.lib` 这类大小写混合的引用
+  要补符号链接。
+- Windows 独立版 0.1.2：现代应用化（2026-12-09）。三件事，全在 `vst/overrides/`（对固定版本 iPlug2 的整文件替换，bootstrap.sh
+  在补丁之后复制过去；比大补丁可靠，见 `a36ed3c` 的说明）：
+  1. **WASAPI 双模式**。shared 走 RtAudio（`APP.cmake` 加 `__WINDOWS_WASAPI__`，`IPlugAPP_host.cpp` 的
+     `TryToChangeAudioDriverType` 补了 `kDeviceWASAPI` 分支——原来只建 ASIO/DS 的 RtAudio，选了 WASAPI 会拿到空指针）；
+     exclusive 是自己的引擎（`IPlug/APP/IPlugAPP_wasapi.*`）：`AUDCLNT_SHAREMODE_EXCLUSIVE` + 事件驱动，一条音频线程双向
+     服务，格式按 float32→int32→int24→int16 协商（先请求的采样率，再设备当前率），采集端拿不到独占就退回 shared（软失败，
+     只出声没输入），`avrt.dll` 动态加载给 "Pro Audio" 优先级。GUID 全部由 RtAudio.cpp 的 `INITGUID` 段实例化，
+     wasapi.cpp 自己不能定义，否则重复符号。
+  2. **应用内首选项页**（`panel/AppChrome.h/.cpp` 的 `AppSettingsView`）：齿轮键 / Ctrl+， 全页面盖在面板上，
+     驱动 / 输入输出设备 / 采样率 / 缓冲 / MIDI 输入，画成面板自己的语言（橡胶键、丝印、列表）。经
+     `AppSettingsSource` 接口拿数据（Windows 下是 `IPlugAPPHost` 的 settings surface：`GetAudioDriverNames` /
+     `GetAudioDeviceList` / `ApplyAudioSettings` / `GetLastAudioError`…，`IPlugAPP.h` 的虚函数
+     `OnAppPreferencesRequested` 把 File > Preferences 的入口交给插件）。设备 / 率 / 缓冲先暂存，Apply 重开流并写 ini；
+     MIDI 点击即生效。`KERNAMP_CHROME_PREVIEW` 让 Linux 离屏渲染 harness 用同一份绘制代码出预览图。
+  3. **自绘标题栏**（`AppTitleBar` / `AppTitleKey`）：画布顶端 34 逻辑单位的条（画布加高 `kCanvasH`），KERNAMP 字标 +
+     电源 LED + 齿轮 / 最小化 / 最大化 / 关闭键。拖动 / 双击最大化 / Win+方向吸附 / 系统菜单全保持原生：
+     `KernAmp::RegisterChromeMetrics`（OnUIOpen）把条和键的逻辑坐标交给宿主，`WM_NCCALCSIZE` 去掉原生边框、
+     `WM_NCHITTEST` 按坐标命中（条=HTCAPTION，键=HTCLIENT，子视图的子类把非客户区 `HTTRANSPARENT` 透传），
+     窗口位置 / 最大化状态记进 settings.ini（`window` 节）。窗口键在 mouse-up 触发（和 Windows 一致），双击的第二次
+     被吞掉，关闭用 `PostMessage(WM_CLOSE)`（键自己的 mouse-up 还在栈上时同步销毁窗口会重入）。
+  经典原生对话框保留为其它插件的默认（`IPlugAPP_dialog.cpp`），驱动组合框的字符串按 **驱动 ID 序**（DS/ASIO/WASAPI/
+  WASAPI excl）加——组合框的索引就是驱动 ID，之前按显示顺序加会把 1 号 ASIO 选成 WASAPI。
 - DSP Info 页（底栏按钮）：固件版本、DSP 构建日期（X/Versions.xml）、段文件 MD5、引擎设置、实时帧数 / MIPS / DSP 负载 / 寄存器。
   实时值由音频线程在两个 block 之间快照（seqlock），UI 不直接碰运行中的核心。
 - 旋钮都是无限位编码器（和真机一样）：旋钮帽随手转动，标记不代表数值；TYPE / BROWSE 按格步进。

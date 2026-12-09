@@ -1,9 +1,9 @@
 KernAmp @VERSION@
 =================
 
-KernAmp runs a Kemper Profiler's own DSP firmware on your computer, as a VST3 plug-in (and, on macOS, also
-as a standalone app). It emulates the Profiler's DSP56720 chip instruction by instruction, so the sound comes
-from the firmware's own code, not from a model.
+KernAmp runs a Kemper Profiler's own DSP firmware on your computer, as a VST3 plug-in or as a standalone app
+(no DAW or plug-in host needed). It emulates the Profiler's DSP56720 chip instruction by instruction, so the sound
+comes from the firmware's own code, not from a model.
 
 Source code, documentation and issues: https://github.com/HYP0x08/KernAmp
 This build: commit @COMMIT@
@@ -46,6 +46,26 @@ The standalone app picks its audio device under Preferences > Audio.
 
 Installing on Windows (64-bit)
 ------------------------------
+
+The standalone app (no DAW needed)
+----------------------------------
+
+1. Put KernAmp.exe anywhere you like (no installer, no dependencies) and double-click it.
+2. On first start the status line reads "not configured": click "Import kaos.bin..." and choose your
+   Profiler update file. After a few seconds it reads "ready".
+3. Pick your audio devices under the gear key at the top right (or Ctrl+,): the preferences page is drawn
+   like the front panel itself. Driver: WASAPI (shared mode), WASAPI (exclusive mode -- the device runs at
+   its own format with no mixing, if you want the lowest latency and nothing else playing), DirectSound or
+   ASIO. Pick the output and input device, the sample rate and the buffer size, then Apply (the key lights
+   while a change is waiting); MIDI inputs take effect on click.
+
+The window has its own title bar (drawn in the panel's design): drag it to move, its edges to resize,
+double-click to maximize; the close key turns red on hover. The app and the plug-in share their settings
+(the imported firmware and rigs) under %APPDATA%\KernAmp\. The executable is not code-signed; SmartScreen
+may warn on the first start ("More info" > "Run anyway").
+
+The VST3 plug-in (for your DAW)
+-------------------------------
 
 1. Copy the KernAmp.vst3 folder to C:\Program Files\Common Files\VST3\
 2. Restart your DAW, or let it rescan its plug-ins.

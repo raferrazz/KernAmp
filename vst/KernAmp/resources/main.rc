@@ -64,9 +64,12 @@ BEGIN
 END
 
 IDD_DIALOG_MAIN DIALOG 0, 0, 300, 300
-STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_MINIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU
+// Frameless (KernAmp, 2026-12-09): no native caption and no menu bar -- the plug-in draws its own
+// title bar in the IGraphics canvas (AppChrome), the host's WM_NCCALCSIZE/WM_NCHITTEST keep the
+// resize borders, dragging, snap and the system menu. WS_SYSMENU stays: Alt+F4, the caption's
+// right-click menu, minimize/restore via the taskbar.
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_VISIBLE | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
 CAPTION "KernAmp"
-MENU IDR_MENU1
 FONT 8, "MS Sans Serif"
 BEGIN
 END
@@ -189,8 +192,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,1,1,0
-PRODUCTVERSION 0,1,1,0
+FILEVERSION 0,1,2,0
+PRODUCTVERSION 0,1,2,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -205,8 +208,8 @@ BEGIN
     BEGIN
         BLOCK "040004e4"
         BEGIN
-            VALUE "FileVersion", "0.1.1"
-            VALUE "ProductVersion", "0.1.1"
+            VALUE "FileVersion", "0.1.2"
+            VALUE "ProductVersion", "0.1.2"
             VALUE "FileDescription", "KernAmp"
             VALUE "InternalName", "KernAmp"
             VALUE "ProductName", "KernAmp"

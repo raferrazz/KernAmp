@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(KernAmp VERSION 0.1.1)
+project(KernAmp VERSION 0.1.2)
 
 # Honor CMAKE_MSVC_RUNTIME_LIBRARY for OUR targets (kempercore_z) so they match iPlug2's /MT
 # static runtime (iPlug2.cmake sets it). Without CMP0091 NEW the runtime falls back to the
@@ -96,6 +96,12 @@ iplug_add_plugin(${PROJECT_NAME}
     panel/RackEngine.cpp
     panel/RackEngine.h
     panel/RackPanel.cpp
+    panel/BottomBar.cpp
+    panel/BottomBar.h
+    # the standalone app's own chrome (title bar, in-app preferences); compiled per target: it
+    # is active only in the Windows APP build, an empty TU everywhere else (APP_API guard)
+    panel/AppChrome.cpp
+    panel/AppChrome.h
     panel/RigManagerView.cpp
     panel/DspInfoView.cpp
     panel/EffectButtonsView.cpp

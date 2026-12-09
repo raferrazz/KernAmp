@@ -52,9 +52,22 @@ extern const int kUiFontSize;
 #include <dirent.h>
 #endif
 
+#if defined(APP_API) && defined(_WIN32)
+#include "IPlugAPP_host.h"   // the app host: the chrome metrics are registered with it (OnUIOpen)
+extern HWND gHWND;   // the standalone app's main window (iPlug2's IPlugAPP_main.cpp)
+#endif
+
 // ---- constants -------------------------------------------------------------
 
 static constexpr double kDspSampleRate = 44100.0;   // fixed internal DSP rate
+// The app (Windows) draws its own title bar into the canvas (panel/AppChrome.h): the canvas is
+// 34 logical units taller there; in a DAW build nothing changes. Everything that sizes the
+// canvas / window uses these instead of PLUG_WIDTH / PLUG_HEIGHT directly.
+#if defined(APP_API) && defined(_WIN32)
+constexpr int kCanvasH = PLUG_HEIGHT + (int)kernamp::kAppTitleH;
+#else
+constexpr int kCanvasH = PLUG_HEIGHT;
+#endif
 static constexpr double k24BitScale = 8388608.0;    // 2^23
 // Frontend Output gain (kOutputGain) after the DSP: a leveling stage, NOT part of the emulation.
 // It used to default to +26 dB, set when the engine's main output sat near -40 dBFS. Since the engine
@@ -199,8 +212,12 @@ KernAmp::KernAmp(const InstanceInfo& info)
 
 #if IPLUG_EDITOR
   mMakeGraphicsFunc = [&]() {
-    return MakeGraphics(*this, PLUG_WIDTH, PLUG_HEIGHT, PLUG_FPS, UiScale());
+    return MakeGraphics(*this, PLUG_WIDTH, kCanvasH, PLUG_FPS, UiScale());
   };
+#if defined(APP_API) && defined(_WIN32)
+  // the window can be shrunk / blown up with the strip, not the bare panel
+  SetSizeConstraints(PLUG_WIDTH * 2 / 5, PLUG_WIDTH * 2, kCanvasH * 2 / 5, kCanvasH * 2);
+#endif
 
   mLayoutFunc = [&](IGraphics* pGraphics) {
     pGraphics->AttachCornerResizer(EUIResizerMode::Scale, false);
@@ -211,70 +228,84 @@ KernAmp::KernAmp(const InstanceInfo& info)
       pGraphics->LoadFont("Roboto-Regular", const_cast<unsigned char*>(kUiFontData), kUiFontSize);
     const IRECT b = pGraphics->GetBounds();
 
+#if defined(APP_API) && defined(_WIN32)
+    // The app's own chrome (panel/AppChrome.h): the title strip with the wordmark, the power LED
+    // and the window keys (drag / resize / maximize stay native: the host hit-tests the strip,
+    // see RegisterChromeMetrics). The panel proper starts below the strip.
+    const IRECT strip = b.GetFromTop(kernamp::kAppTitleH);
+    pGraphics->AttachControl(new kernamp::AppTitleBar(strip));
+    pGraphics->AttachControl(new kernamp::AppTitleKey(kernamp::AppTitleBar::ButtonRect(strip, 0),
+      kernamp::AppTitleKey::kMin, []() { ShowWindow(gHWND, SW_MINIMIZE); }));
+    pGraphics->AttachControl(new kernamp::AppTitleKey(kernamp::AppTitleBar::ButtonRect(strip, 1),
+      kernamp::AppTitleKey::kMax, []() { SendMessage(gHWND, WM_SYSCOMMAND, IsZoomed(gHWND) ? SC_RESTORE : SC_MAXIMIZE, 0); }));
+    pGraphics->AttachControl(new kernamp::AppTitleKey(kernamp::AppTitleBar::ButtonRect(strip, 2),
+      kernamp::AppTitleKey::kClose, []() { PostMessage(gHWND, WM_CLOSE, 0, 0); }));   // posted, not sent: the key's own mouse-up is still on the stack
+    pGraphics->AttachControl(new kernamp::AppTitleKey(kernamp::AppTitleBar::ButtonRect(strip, 3),
+      kernamp::AppTitleKey::kGear, [this]() { ToggleAppSettings(); }));
+    pGraphics->EnableMouseOver(true);   // the keys light on hover
+    const IRECT content = b.GetReducedFromTop(kernamp::kAppTitleH);
+#else
+    const IRECT content = b;
+#endif
+
     // The rack front panel: LEDs and LCD follow the panel model, which reads the user's own
     // firmware resources (fwDir) and rig -- see panel/PanelModel.h.
-    pGraphics->AttachControl(new kernamp::RackPanel(b.GetFromTop(kernamp::RackPanel::kH), this), kCtrlPanel);
+    pGraphics->AttachControl(new kernamp::RackPanel(content.GetFromTop(kernamp::RackPanel::kH), this), kCtrlPanel);
 
-    // Bottom bar: BYOF/BYOR paths, status, and the NRPN debug sender.
-    const IRECT bar = b.GetFromBottom(b.H() - kernamp::RackPanel::kH).GetPadded(-6.f);
-    const IVStyle kStyle = DEFAULT_STYLE
-      .WithColor(kBG, IColor(255, 34, 36, 40))
-      .WithColor(kFG, IColor(255, 60, 64, 72))
-      .WithColor(kPR, IColor(255, 255, 165, 0))
-      .WithColor(kFR, IColor(255, 80, 84, 94))
-      .WithColor(kHL, IColor(60, 255, 255, 255))
-      .WithLabelText(IText(12.f, COLOR_WHITE))
-      .WithValueText(IText(12.f, COLOR_WHITE))
-      .WithDrawShadows(false)
-      .WithShowLabel(false);
+    // Bottom bar, drawn in the panel's design language (panel/BottomBar.h): the powder-coat chassis
+    // rail the utility keys sit on, rubber keys in black sockets with silkscreen group labels, and
+    // the status line in a recessed window. Groups: FIRMWARE (the BYOF import) / RIGS / VIEW /
+    // ENGINE / REMOTE (the Remote's effect buttons), 10 units between keys, 18 between groups.
+    pGraphics->AttachControl(new kernamp::ChassisBar(content.GetFromBottom(content.H() - kernamp::RackPanel::kH)));
+    const IRECT bar = content.GetFromBottom(content.H() - kernamp::RackPanel::kH).GetPadded(-6.f);
     auto cell = [&](float l, float w) { return IRECT(bar.L + l, bar.T, bar.L + l + w, bar.B); };
     // Every button returns to its idle look after the click: IVButtonControl shows "pressed" from mouse-down
     // until its click animation ends, and an action of our own starts no animation -- so (until
     // 2026-11-19) the buttons stayed orange. The splash animation ends the press.
     auto click = [](std::function<void()> f) { return [f](IControl* c) { SplashClickActionFunc(c); f(); }; };
-    pGraphics->AttachControl(new IVButtonControl(cell(0, 130), click([this] { OnLoadUiDataClicked(); }),
-      "Import kaos.bin...", kStyle.WithShowLabel(true), true), kCtrlLoadUi);
+    float x = 0.f;
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 132), click([this] { OnLoadUiDataClicked(); }),
+      "Import kaos.bin...", "FIRMWARE"), kCtrlLoadUi);
     // the DSP segment folder: set by the import; this picks another one (e.g. when the import could not take them)
-    pGraphics->AttachControl(new IVButtonControl(cell(136, 100), click([this] { OnChooseSegmentsClicked(); }),
-      "Segments...", kStyle.WithShowLabel(true), true), kCtrlSegmentsBtn);
-    float x = 242.f;
-    pGraphics->AttachControl(new IVButtonControl(cell(x, 90), click([this] { OnLoadRigClicked(); }),
-      "Rig...", kStyle.WithShowLabel(true), true), kCtrlLoadRig);
-    x += 96.f;
-    pGraphics->AttachControl(new IVButtonControl(cell(x, 110), click([this] { ToggleRigManager(); }),
-      "Rig Manager", kStyle.WithShowLabel(true), true), kCtrlRigMgrBtn);
-    x += 116.f;
-    pGraphics->AttachControl(new IVButtonControl(cell(x, 90), click([this] { ToggleDspInfo(); }),
-      "DSP Info", kStyle.WithShowLabel(true), true), kCtrlDspInfoBtn);
-    x += 96.f;
+    x += 142.f;
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 100), click([this] { OnChooseSegmentsClicked(); }),
+      "Segments...", nullptr), kCtrlSegmentsBtn);
+    x += 118.f;
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 66), click([this] { OnLoadRigClicked(); }),
+      "Rig...", "RIGS"), kCtrlLoadRig);
+    x += 76.f;
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 104), click([this] { ToggleRigManager(); }),
+      "Rig Manager", nullptr), kCtrlRigMgrBtn);
+    x += 122.f;
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 88), click([this] { ToggleDspInfo(); }),
+      "DSP Info", "VIEW"), kCtrlDspInfoBtn);
+    x += 98.f;
     // status: engine state, firmware version, DSP load (the NRPN debug sender was removed 2026-11-19)
-    pGraphics->AttachControl(new IVButtonControl(cell(x, 80), [this](IControl* c) { SplashClickActionFunc(c); ShowSizeMenu(c); },
-      "Size...", kStyle.WithShowLabel(true), true), kCtrlSizeBtn);
-    x += 88.f;
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 62), [this](IControl* c) { SplashClickActionFunc(c); ShowSizeMenu(c); },
+      "Size...", nullptr), kCtrlSizeBtn);
+    x += 80.f;
     // Live mode (2026-11-19): the "Live Mode" parameter
-    pGraphics->AttachControl(new IVButtonControl(cell(x, 90), click([this] { ToggleLiveMode(); }),
-      "Live: Off", kStyle.WithShowLabel(true), true), kCtrlLiveBtn);
-    x += 96.f;
-    float statusL = x;
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 70), click([this] { ToggleLiveMode(); }),
+      "Live: Off", "ENGINE"), kCtrlLiveBtn);
+    x += 88.f;
 #ifdef KERNAMP_RIGMANAGER_NET
     // Rig Manager network device: off until turned on here (per instance, not saved; 2026-11-19)
-    pGraphics->AttachControl(new IVButtonControl(cell(x, 120), click([this] { ToggleRmLink(); }),
-      "RM Link: Off", kStyle.WithShowLabel(true), true), kCtrlRmLinkBtn);
-    statusL = x + 128.f;
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 96), click([this] { ToggleRmLink(); }),
+      "RM Link: Off", nullptr), kCtrlRmLinkBtn);
+    x += 114.f;
 #endif
     // effect buttons I-IIII (2026-11-21): the Remote / Stage keys the rack panel lacks (panel/EffectButtonsView.h)
-    pGraphics->AttachControl(new kernamp::EffectButtonsView(cell(statusL, 184), mRack, [this] { FlushPanelWrites(); RedrawPanel(); }),
+    pGraphics->AttachControl(new kernamp::EffectButtonsView(cell(x, 172), mRack, [this] { FlushPanelWrites(); RedrawPanel(); }),
                              kCtrlFxButtons);
-    statusL += 192.f;
-    pGraphics->AttachControl(new ITextControl(cell(statusL, bar.W() - statusL), "not configured",
-      IText(13.f, IColor(255, 200, 204, 210), nullptr, EAlign::Near)), kCtrlStatus);
+    x += 190.f;
+    pGraphics->AttachControl(new kernamp::StatusDisplayControl(cell(x, bar.W() - x)), kCtrlStatus);
 
     // Rig manager: the rig folder as a list over the rack panel (Rig Manager button toggles it)
-    auto* rigMgr = new kernamp::RigManagerView(b.GetFromTop(kernamp::RackPanel::kH), mRack, [this]() { RedrawPanel(); });
+    auto* rigMgr = new kernamp::RigManagerView(content.GetFromTop(kernamp::RackPanel::kH), mRack, [this]() { RedrawPanel(); });
     pGraphics->AttachControl(rigMgr, kCtrlRigMgr);
     rigMgr->Hide(true);
     // DSP info: firmware / program / engine / registers, over the panel (DSP Info button)
-    auto* dspInfo = new kernamp::DspInfoView(b.GetFromTop(kernamp::RackPanel::kH), mRack,
+    auto* dspInfo = new kernamp::DspInfoView(content.GetFromTop(kernamp::RackPanel::kH), mRack,
       [this](const std::string& model) {   // switch MK1 / MK2: stored, engine re-warmed
         mConfig.model = model;
         kernamp::SaveConfig(mConfig);
@@ -283,6 +314,18 @@ KernAmp::KernAmp(const InstanceInfo& info)
       [this]() { RedrawPanel(); });
     pGraphics->AttachControl(dspInfo, kCtrlDspInfo);
     dspInfo->Hide(true);
+#if defined(APP_API) && defined(_WIN32)
+    // The app's preferences page (the gear / Ctrl+,): over the panel and the bottom bar, under the
+    // title strip. It talks to the app host directly (audio driver / devices / MIDI input).
+    auto* settings = new kernamp::AppSettingsView(content, GetAppHost(), [this]() { UpdateStatusText(); },
+      [this]() {   // (round 2) Reset also clears the plug-in's own config: firmware folders, rig, UI scale
+        mConfig = kernamp::Config{};
+        kernamp::SaveConfig(mConfig);
+        RequestRewarm();
+      });
+    pGraphics->AttachControl(settings, kCtrlAppSettings);
+    settings->Hide(true);
+#endif
 
     UpdateStatusText();
     UpdateRmLinkButton();
@@ -309,14 +352,14 @@ void KernAmp::UpdateRmLinkButton()
 {
 #ifdef KERNAMP_RIGMANAGER_NET
   IGraphics* g = GetUI();
-  auto* b = g ? dynamic_cast<IVButtonControl*>(g->GetControlWithTag(kCtrlRmLinkBtn)) : nullptr;
+  auto* b = g ? dynamic_cast<kernamp::PanelButtonControl*>(g->GetControlWithTag(kCtrlRmLinkBtn)) : nullptr;
   if (!b) return;
   const bool on = mRmLink && mRmLink->Enabled();
   const char* want = on ? "RM Link: On" : "RM Link: Off";
   if (strcmp(b->GetLabelStr(), want) != 0)
   {
     b->SetLabelStr(want);
-    b->SetColor(kFG, on ? IColor(255, 40, 110, 66) : IColor(255, 60, 64, 72));   // kFG = the face (kBG is hidden)
+    b->SetLit(on);   // the key lights up warm white, like the panel's backlit keys
     b->SetDirty(false);
   }
 #endif
@@ -386,15 +429,15 @@ void KernAmp::UpdateLiveButton()
 {
   IGraphics* g = GetUI();
   if (!g) return;
-  if (auto* c = dynamic_cast<IVButtonControl*>(g->GetControlWithTag(kCtrlLiveBtn)))
+  if (auto* c = dynamic_cast<kernamp::PanelButtonControl*>(g->GetControlWithTag(kCtrlLiveBtn)))
   {
     const bool on = GetParam(kLiveMode)->Bool();
     const char* want = on ? "Live: On" : "Live: Off";
     if (strcmp(c->GetLabelStr(), want) != 0)
     {
       c->SetLabelStr(want);
-      c->SetColor(kFG, on ? IColor(255, 40, 110, 66) : IColor(255, 60, 64, 72));   // kFG = the face (kBG is hidden)
-      c->SetDirty(false);   // redraw with the new colour now
+      c->SetLit(on);   // the key lights up warm white, like the panel's backlit keys
+      c->SetDirty(false);   // redraw with the new look now
     }
   }
 }
@@ -423,7 +466,7 @@ float KernAmp::UiScale()
     if (f >= 0.4f && f <= 3.0f) return f;
   }
   const float kPreferred = 1.3f;
-  return kPreferred * GetScaleForScreen((int)(PLUG_WIDTH * kPreferred), (int)(PLUG_HEIGHT * kPreferred));
+  return kPreferred * GetScaleForScreen((int)(PLUG_WIDTH * kPreferred), (int)(kCanvasH * kPreferred));
 }
 
 void KernAmp::ShowSizeMenu(IControl* caller)
@@ -445,7 +488,7 @@ void KernAmp::ShowSizeMenu(IControl* caller)
     if (i < 0 || i >= (int)(sizeof kSizes / sizeof kSizes[0])) return;
     mConfig.uiScale = kSizes[i].value;
     kernamp::SaveConfig(mConfig);
-    g->Resize(PLUG_WIDTH, PLUG_HEIGHT, UiScale());
+    g->Resize(PLUG_WIDTH, kCanvasH, UiScale());
   });
   float x, y;
   caller->GetUI()->GetMouseDownPoint(x, y);
@@ -461,8 +504,8 @@ void KernAmp::OnParentWindowResize(int width, int height)
   IGraphics* g = GetUI();
   if (!g || width <= 0 || height <= 0) return;
   const float pws = g->GetPlatformWindowScale();
-  const float s = std::min(width / (pws * PLUG_WIDTH), height / (pws * PLUG_HEIGHT));
-  g->Resize(PLUG_WIDTH, PLUG_HEIGHT, std::clamp(s, 0.4f, 2.0f), false);
+  const float s = std::min(width / (pws * PLUG_WIDTH), height / (pws * kCanvasH));
+  g->Resize(PLUG_WIDTH, kCanvasH, std::clamp(s, 0.4f, 2.0f), false);
 }
 
 bool KernAmp::ConstrainEditorResize(int& w, int& h) const
@@ -471,7 +514,7 @@ bool KernAmp::ConstrainEditorResize(int& w, int& h) const
   const int w0 = w, h0 = h;
   const double s = std::clamp((double)w / PLUG_WIDTH, 0.4, 2.0);
   w = (int)std::lround(PLUG_WIDTH * s);
-  h = (int)std::lround(PLUG_HEIGHT * s);
+  h = (int)std::lround(kCanvasH * s);
   return w == w0 && h == h0;
 }
 #endif
@@ -837,6 +880,9 @@ void KernAmp::UpdateStatusText()
   IControl* c = g->GetControlWithTag(kCtrlStatus);
   if (!c) return;
 
+  // the status window's tone, and the Import key breathing on the very first run (no firmware yet)
+  kernamp::StatusDisplayControl::Tone tone = kernamp::StatusDisplayControl::Tone::kNeutral;
+  bool importEmphasis = false;
   const char* msg = "not configured";
   switch (mRack.GetStatus())
   {
@@ -844,6 +890,8 @@ void KernAmp::UpdateStatusText()
       msg = mConfig.fwDir.empty() ? "not configured -- Import kaos.bin... (your Profiler update file)"
           : mConfig.segDir.empty() ? "not configured -- Segments... (the folder with your DSP segment files)"
                                    : "not configured -- Rig... (choose a rig)";
+      tone = kernamp::StatusDisplayControl::Tone::kAttention;
+      importEmphasis = mConfig.fwDir.empty();
       break;
     case kernamp::RackEngine::kWarming:
     {
@@ -854,7 +902,11 @@ void KernAmp::UpdateStatusText()
       else if (mNoAudioSince == clk::time_point{}) mNoAudioSince = clk::now();
       const bool noAudio = !mRack.AudioStarted() && clk::now() - mNoAudioSince > std::chrono::seconds(3);
 #if defined(APP_API)
-      msg = noAudio ? "waiting for audio -- the audio device did not start: check Preferences > Audio" : "loading engine...";
+#if defined(_WIN32)
+      msg = noAudio ? "waiting for audio -- the device did not start: open the audio settings (the gear, top right)" : "loading engine...";
+#else
+      msg = noAudio ? "waiting for audio -- the device did not start: check the audio settings" : "loading engine...";
+#endif
 #else
       msg = noAudio ? "waiting for audio from the host" : "loading engine...";
 #endif
@@ -862,8 +914,9 @@ void KernAmp::UpdateStatusText()
     }
     case kernamp::RackEngine::kReady:
       msg = (mHostSampleRate == kDspSampleRate) ? "ready" : mHostRateOn ? "ready (resampled to 44.1 kHz, +2.3 ms)" : "ready (best at 44.1 kHz)";
+      tone = kernamp::StatusDisplayControl::Tone::kReady;
       break;
-    case kernamp::RackEngine::kFailed: msg = "failed to load -- check the firmware/rig paths"; break;
+    case kernamp::RackEngine::kFailed: msg = "failed to load -- check the firmware/rig paths"; tone = kernamp::StatusDisplayControl::Tone::kWarn; break;
     default: break;
   }
   std::string full = msg;
@@ -909,6 +962,9 @@ void KernAmp::UpdateStatusText()
   }
 #endif
   c->As<ITextControl>()->SetStr(full.c_str());
+  if (auto* s = dynamic_cast<kernamp::StatusDisplayControl*>(c)) s->SetTone(tone);
+  if (auto* import = dynamic_cast<kernamp::PanelButtonControl*>(g->GetControlWithTag(kCtrlLoadUi)))
+    import->SetEmphasis(importEmphasis);
 }
 
 // Audio thread, engine ready. Prime once per engine (capture current values without sending, so the
@@ -1320,7 +1376,57 @@ bool KernAmp::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData
 void KernAmp::OnUIOpen()
 {
   SyncSpectrumUI();
+#if defined(APP_API) && defined(_WIN32)
+  RegisterChromeMetrics();   // tell the app host where the canvas title strip sits (see below)
+#endif
 }
+
+#if defined(APP_API) && defined(_WIN32)
+
+// The app's preferences page: the gear key / Ctrl+, open it; the page sits over the panel and the
+// bottom bar (their own overlays close, like the DSP Info / Rig Manager pages do).
+void KernAmp::ToggleAppSettings()
+{
+  IGraphics* g = GetUI();
+  if (!g) return;
+  auto* v = dynamic_cast<kernamp::AppSettingsView*>(g->GetControlWithTag(kCtrlAppSettings));
+  if (!v) return;
+  if (auto* rm = g->GetControlWithTag(kCtrlRigMgr)) rm->Hide(true);
+  if (auto* di = g->GetControlWithTag(kCtrlDspInfo)) di->Hide(true);
+  if (v->IsHidden()) v->Open();
+  else v->Close();
+  RedrawPanel();
+}
+
+void KernAmp::OnAppPreferencesRequested()
+{
+  ToggleAppSettings();
+}
+
+// Tell the app host where the custom title strip and its keys sit, in logical canvas units -- the
+// host maps them to pixels at hit-test time, so any window scale / DPI follows without a word.
+// Called when the UI opens (the layout is fixed: the metrics never change afterwards).
+void KernAmp::RegisterChromeMetrics()
+{
+  IPlugAPPHost* host = GetAppHost();
+  IGraphics* g = GetUI();
+  if (!host || !g) return;
+  IPlugAPPHost::ChromeMetrics m;
+  m.mEnabled = true;
+  m.mCanvasW = (float)g->Width();
+  m.mCanvasH = (float)g->Height();
+  m.mTitleH = kernamp::kAppTitleH;
+  const IRECT strip(0.f, 0.f, m.mCanvasW, m.mTitleH);
+  for (int i = 0; i < kernamp::AppTitleBar::kNumKeys; i++)
+    m.mBtnL[i] = kernamp::AppTitleBar::ButtonRect(strip, i).L;
+  const IRECT key = kernamp::AppTitleBar::ButtonRect(strip, 0);
+  m.mBtnT = key.T;
+  m.mBtnW = key.W();
+  m.mBtnH = key.H();
+  host->SetChromeMetrics(m);
+}
+
+#endif  // APP_API && _WIN32
 
 // ---- test driver ---------------------------------------------------------------
 
