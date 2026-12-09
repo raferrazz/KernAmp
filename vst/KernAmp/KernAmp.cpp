@@ -1002,28 +1002,47 @@ void KernAmp::SyncChangedParams(KemperCore& core)
 
 #if IPLUG_DSP
 
+void KernAmp::SetupHostRate()
+{
+  // Called on activation AND on every host reset (rate / buffer-size change) -- the standalone's
+  // settings dialog reconfigures the stream without re-activating the plug, so OnActivate alone
+  // left a stale rate here and the resampler converted with the wrong ratio (pitch + tone shift).
+  mHostSampleRate = GetSampleRate();
+  const double ratio = kDspSampleRate / mHostSampleRate;
+  const size_t cap = (size_t)(GetBlockSize() * std::max(1.0, ratio)) + 8;
+  mDspIn.assign(cap, 0);
+  mDspOutL.assign(cap, 0);
+  mDspOutR.assign(cap, 0);
+  mDspRet.assign(cap, 0);
+  mDspSend.assign(cap, 0);
+  mTestBuf.assign((size_t)GetBlockSize() + 8, 0);
+  mDspFramesAccum = 0.0;
+  // another host rate: the streaming resampler (starts empty: its FIFO holds the head start, see HostRate.h)
+  mHostRateOn = mHostRate.Setup(mHostSampleRate, kDspSampleRate, GetBlockSize());
+  for (auto* v : {&mHrIn0, &mHrIn1, &mHrOut0, &mHrOut1, &mHrOut2}) v->assign((size_t)GetBlockSize() + 8, 0.0);
+}
+
 void KernAmp::OnActivate(bool active)
 {
   if (active)
   {
-    mHostSampleRate = GetSampleRate();
-    const double ratio = kDspSampleRate / mHostSampleRate;
-    const size_t cap = (size_t)(GetBlockSize() * std::max(1.0, ratio)) + 8;
-    mDspIn.assign(cap, 0);
-    mDspOutL.assign(cap, 0);
-    mDspOutR.assign(cap, 0);
-    mDspRet.assign(cap, 0);
-    mDspSend.assign(cap, 0);
-    mTestBuf.assign((size_t)GetBlockSize() + 8, 0);
-    mDspFramesAccum = 0.0;
-    // another host rate: the streaming resampler (starts empty: its FIFO holds the head start, see HostRate.h)
-    mHostRateOn = mHostRate.Setup(mHostSampleRate, kDspSampleRate, GetBlockSize());
-    for (auto* v : {&mHrIn0, &mHrIn1, &mHrOut0, &mHrOut1, &mHrOut2}) v->assign((size_t)GetBlockSize() + 8, 0.0);
+    SetupHostRate();
   }
   else
   {
     mRack.Release();                  // the next activation claims and warms again
   }
+}
+
+void KernAmp::OnReset()
+{
+  SetupHostRate();
+#if !defined(APP_API)
+  // the resampler's group delay is part of the plug-in's reported latency (hosts only; the app
+  // knows its own device latency). Report it so hosts can compensate in PDC.
+  SetLatency(mHostRateOn ? mHostRate.LatencyHostFrames() : 0);
+#endif
+  RedrawPanel();   // the status line ("resampled to 44.1 kHz") depends on the rate
 }
 
 void KernAmp::OnIdle()

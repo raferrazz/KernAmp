@@ -529,6 +529,22 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
   return TRUE;
 }
 
+// (KernAmp addition, 2026-12-09) The window's own icons for the taskbar and alt-tab. The dialog
+// template carries no icon, so without this the window shows the class default -- the stock iPlug
+// badge. WM_SETICON with both sizes: ICON_BIG drives alt-tab and the taskbar's large tile,
+// ICON_SMALL the title bar and the small taskbar entry. The handles are shared icons from the
+// exe resource (LoadImage with LR_SHARED): not to be destroyed.
+static void SetAppWindowIcons(HWND hwndDlg)
+{
+  HINSTANCE hInst = GetModuleHandle(nullptr);
+  if (HICON big = (HICON)LoadImage(hInst, MAKEINTRESOURCE(IDI_ICON1), IMAGE_ICON,
+                                  GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED))
+    SendMessage(hwndDlg, WM_SETICON, ICON_BIG, (LPARAM)big);
+  if (HICON small = (HICON)LoadImage(hInst, MAKEINTRESOURCE(IDI_ICON1), IMAGE_ICON,
+                                     GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED))
+    SendMessage(hwndDlg, WM_SETICON, ICON_SMALL, (LPARAM)small);
+}
+
 static void ClientResize(HWND hWnd, int width, int height)
 {
   RECT rcClient, rcWindow;
@@ -580,6 +596,7 @@ WDL_DLGRET IPlugAPPHost::MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
       // window comes back where the user left it.
       SetMenu(hwndDlg, nullptr);
       ApplyModernFrame(hwndDlg);
+      SetAppWindowIcons(hwndDlg);   // the taskbar / alt-tab icon (the template has none)
 #endif
 
       ClientResize(hwndDlg, pPlug->GetEditorWidth(), pPlug->GetEditorHeight());

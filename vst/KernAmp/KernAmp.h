@@ -123,6 +123,8 @@ public:
   // stores the program number; OnIdle loads the rig through RackEngine::SelectRig on the UI thread.
   void ProcessMidiMsg(const IMidiMsg& msg) override;
   void OnActivate(bool active) override;
+  void OnReset() override;
+  void SetupHostRate();   // capture the host rate + set up the resampler (OnActivate + OnReset)
   void OnIdle() override;
   bool OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData) override;
   void OnUIOpen() override;
