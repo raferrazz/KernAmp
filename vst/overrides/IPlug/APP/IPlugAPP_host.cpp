@@ -486,7 +486,10 @@ bool IPlugAPPHost::TryToChangeAudioDriverType()
   return false;
 }
 
-#if defined OS_WIN
+// (KernAmp fix, 2026-12-10) unconditional and portable: TryToChangeAudio()'s fallback paths
+// call it on every platform (the OS_WIN blocks there use it too), and _stricmp is WinCRT. On
+// macOS the state never holds the pseudo-entry (only the WASAPI lists produce it), so it
+// simply never matches there.
 namespace
 {
 // (KernAmp addition, 2026-12-09, round 3) the WASAPI drivers' "Default Device" list entry:
@@ -494,10 +497,21 @@ namespace
 // had such a pseudo-entry via RtAudio's "Primary" driver names; the WASAPI lists get ours).
 bool IsDefaultDeviceName(const char* name)
 {
-  return name && _stricmp(name, "Default Device") == 0;
+  static const char* kDefault = "Default Device";
+  if (!name)
+    return false;
+  for (size_t i = 0; ; i++)   // ASCII case-insensitive, no CRT locale
+  {
+    char a = name[i], b = kDefault[i];
+    if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+    if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+    if (a != b)
+      return false;
+    if (a == '\0')
+      return true;
+  }
 }
 }  // namespace
-#endif
 
 bool IPlugAPPHost::TryToChangeAudio()
 {
@@ -1067,6 +1081,11 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
   return 0;
 }
 
+// (KernAmp fix, 2026-12-10) the exclusive engine is Windows-only (IPlugAPP_wasapi.h): the
+// class exists only there, so everything below compiles only under OS_WIN. InitAudioExclusive()
+// is called only from the OS_WIN branch of TryToChangeAudio().
+#if defined(OS_WIN)
+
 // static
 void IPlugAPPHost::WasapiProcess(double* pIn, int nInCh, double* pOut, int nOutCh, uint32_t nFrames, void* pUserData)
 {
@@ -1145,6 +1164,8 @@ bool IPlugAPPHost::InitAudioExclusive()
 
   return true;
 }
+
+#endif  // OS_WIN (WasapiProcess / InitAudioExclusive)
 
 // static
 void IPlugAPPHost::MIDICallback(double deltatime, std::vector<uint8_t>* pMsg, void* pUserData)

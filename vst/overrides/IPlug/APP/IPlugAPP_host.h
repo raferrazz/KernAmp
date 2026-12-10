@@ -85,10 +85,14 @@ const int kDeviceWASAPIEx = 3;
 extern UINT gSCROLLMSG;
 
 // custom-chrome helpers (IPlugAPP_host.cpp, Windows only): the modern frame attributes, and the
-// window placement persisted in the app's settings.ini
+// window placement persisted in the app's settings.ini.
+// (KernAmp fix, 2026-12-10) guarded: the implementations are OS_WIN-only (DWM, GetWindowPlacement
+// -- not SWELL), and on the other platforms nothing may so much as see the names
+#if defined(OS_WIN)
 void ApplyModernFrame(HWND hwnd);
 void RestoreAppWindowPlacement(HWND hwnd, const char* iniPath);
 void SaveAppWindowPlacement(HWND hwnd, const char* iniPath);
+#endif
 
 class IPlugAPP;
 
@@ -224,8 +228,10 @@ public:
   };
   void SetChromeMetrics(const ChromeMetrics& m) { mChrome = m; }
   const ChromeMetrics& GetChromeMetrics() const { return mChrome; }
+#if defined(OS_WIN)
   /** HT* hit code for a screen point, from the chrome metrics (HTCLIENT when not on the chrome) */
   int ChromeHitTest(int x, int y) const;
+#endif
   HWND GetGraphicsWnd() const { return mGraphicsWnd; }
 
   /** Set screenshot path for CLI screenshot mode
@@ -310,10 +316,13 @@ public:
   // the block processing both audio paths share (RtAudio's callback and the WASAPI exclusive
   // engine's thread): fades, signal-vector chunking, the plug-in's AppProcess call
   void ProcessAudioBlock(double* pIn, int nInCh, double* pOut, int nOutCh, uint32_t nFrames);
-  // WasapiExclusiveStream::ProcessFn
+#if defined(OS_WIN)
+  // WasapiExclusiveStream::ProcessFn (Windows only -- the exclusive engine, IPlugAPP_host.cpp)
   static void WasapiProcess(double* pIn, int nInCh, double* pOut, int nOutCh, uint32_t nFrames, void* pUserData);
-  // exclusive-mode open (resolves devices by name, negotiates, starts); sets mLastAudioError on failure
+  // exclusive-mode open (resolves devices by name, negotiates, starts); sets mLastAudioError on
+  // failure (Windows only -- reached from the OS_WIN branch of TryToChangeAudio)
   bool InitAudioExclusive();
+#endif
 
   static WDL_DLGRET PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
   static WDL_DLGRET MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
@@ -327,8 +336,15 @@ private:
   int mMidiOutChannel = -1;
   int mMidiInChannel = -1;
 
-  // WASAPI exclusive mode (kDeviceWASAPIEx): the app's own stream, not RtAudio
+  // WASAPI exclusive mode (kDeviceWASAPIEx): the app's own stream, not RtAudio.
+  // (KernAmp fix, 2026-12-10) Windows only: WasapiExclusiveStream (IPlugAPP_wasapi.h, included
+  // under OS_WIN above) exists on no other platform, and this unguarded member was the macOS CI
+  // failure of 2026-12-09 -- "use of undeclared identifier 'WasapiExclusiveStream'" at exactly
+  // this line (IPlugAPP_host.h:331). Everything touching it is behind OS_WIN as well
+  // (IPlugAPP_host.cpp: InitAudioExclusive / WasapiProcess / CloseAudio).
+#if defined(OS_WIN)
   std::unique_ptr<WasapiExclusiveStream> mWasapi;
+#endif
   // the last audio failure, shown by the plug-in's settings UI instead of a message box
   WDL_String mLastAudioError;
   // custom window chrome metrics (registered by the plug-in; see ChromeMetrics)

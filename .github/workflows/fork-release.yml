@@ -38,10 +38,16 @@ jobs:
           zip="$(find dist -name 'KernAmp-*Windows-x64*.zip' | head -n 1)"
           test -n "$zip" || { echo "::error::no Windows zip found"; exit 1; }
           sha256sum "$zip"
-          tag="v0.1.1-standalone"
+          # (2026-12-10) The tag follows the version the zip was actually built as (its file name),
+          # not a constant: the hardcoded v0.1.1 would have mislabeled every later build. Branch
+          # builds carry a -<sha> after the version (build.yml: package = version-SHA on branches,
+          # plain version on tags); both shapes land in the same vX.Y.Z-standalone pre-release.
+          ver="$(basename "$zip" | sed -E 's/^KernAmp-([0-9]+\.[0-9]+\.[0-9]+)(-[0-9a-f]{7,40})?-Windows.*$/\1/')"
+          test -n "$ver" && [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::cannot read version from $zip"; exit 1; }
+          tag="v${ver}-standalone"
           if gh release view "$tag" > /dev/null 2>&1; then
             gh release upload "$tag" "$zip" --clobber
           else
-            gh release create "$tag" "$zip" --prerelease --title "KernAmp 0.1.1 standalone (Windows app)" \
+            gh release create "$tag" "$zip" --prerelease --title "KernAmp ${ver} standalone (Windows app)" \
               --notes "Windows x64: VST3 + **KernAmp.exe** standalone app (no DAW needed), built from ${SHA::7}. KernAmp contains no Kemper firmware: on first start click **Import kaos.bin...** with your own Profiler OS 14.2.1 / 14.2.2 update file."
           fi

@@ -534,6 +534,12 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
 // badge. WM_SETICON with both sizes: ICON_BIG drives alt-tab and the taskbar's large tile,
 // ICON_SMALL the title bar and the small taskbar entry. The handles are shared icons from the
 // exe resource (LoadImage with LR_SHARED): not to be destroyed.
+//
+// (KernAmp fix, 2026-12-10) Windows only: WM_SETICON, ICON_BIG / ICON_SMALL, SM_CXSMICON and
+// LR_SHARED are not part of SWELL's API, so this does not exist on macOS -- there the app's
+// icon is the bundle's KernAmp.icns, which the system reads from the .app. The only caller is
+// the OS_WIN block of MainDlgProc's WM_INITDIALOG.
+#ifdef OS_WIN
 static void SetAppWindowIcons(HWND hwndDlg)
 {
   // (KernAmp 2026-12-10) Note: avoid the identifier `small` here -- the Windows SDK's rpcndr.h
@@ -547,6 +553,7 @@ static void SetAppWindowIcons(HWND hwndDlg)
                                        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED))
     SendMessage(hwndDlg, WM_SETICON, ICON_SMALL, (LPARAM)hIconSm);
 }
+#endif
 
 static void ClientResize(HWND hWnd, int width, int height)
 {
@@ -574,11 +581,16 @@ WDL_DLGRET IPlugAPPHost::MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
 {
   IPlugAPPHost* pAppHost = IPlugAPPHost::sInstance.get();
 
-  // dialog procs report a message's result through DWLP_MSGRESULT, not the return value
+#ifdef OS_WIN
+  // dialog procs report a message's result through DWLP_MSGRESULT, not the return value.
+  // (KernAmp fix, 2026-12-10) Windows only: DWLP_MSGRESULT is not in SWELL, and every use of
+  // Handled() is inside the OS_WIN chrome messages below (WM_NCCALCSIZE / WM_NCHITTEST /
+  // WM_NCRBUTTONUP / WM_ERASEBKGND), which a macOS build never compiles.
   auto Handled = [hwndDlg](LRESULT result) {
     SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, result);
     return (WDL_DLGRET)TRUE;
   };
+#endif
 
   switch (uMsg)
   {

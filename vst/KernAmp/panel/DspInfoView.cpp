@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Zamphenom and KernAmp contributors. GPLv3 or later (see LICENSE).
 #include "DspInfoView.h"
 
+#include "config.h"   // PLUG_VERSION_STR: the header strip shows the app's own version (2026-12-10)
 #include "IGraphics.h"
 #include "Md5.h"
 
@@ -106,6 +107,11 @@ void DspInfoView::Draw(IGraphics& g) {
   const int st = m_engine.GetStatus();
   g.DrawText(IText(13.f, st == RackEngine::kReady ? kGood : st == RackEngine::kFailed ? kBad : kDim, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
              (std::string("DSP56720 core 0: ") + kStatus[std::max(0, std::min(4, st))]).c_str(), IRECT(mRECT.L + 130, mRECT.T, mRECT.L + 600, mRECT.T + kHeadH));
+  // the app's own identity in the header, right of the status: the page doubles as "About KernAmp"
+  // (2026-12-10 -- before, nothing in the UI showed which build a user is running, so "which version
+  // is this?" had no answer outside the file properties). PLUG_VERSION_STR comes from config.h.
+  g.DrawText(IText(12.f, kDim, "Roboto-Regular", EAlign::Far, EVAlign::Middle),
+             "KernAmp " PLUG_VERSION_STR, IRECT(mRECT.R - 140, mRECT.T, mRECT.R - kPad - 26, mRECT.T + kHeadH));
   const IRECT cr = closeRect();
   g.FillRoundRect(IColor(255, 44, 47, 53), cr, 4.f);
   g.DrawLine(kText, cr.L + 8, cr.T + 8, cr.R - 8, cr.B - 8, nullptr, 1.5f);

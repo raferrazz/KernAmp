@@ -541,7 +541,22 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
     `--glow` 收紧辉光——16 px 时 3.2× 半径的辉光恰好等于 LED 间距，会把整环糊成一条），打包 8 尺寸 .ico
     （16/20/24/32/48/64/128/256，PNG 条目）和 .icns。取值 v=0.64：7 颗亮、标记过 12 点右侧，与面板截图一致。
     两个工具都在 `tools/` 入库（渲染器头注释里写了本地构建法，CI 不构建它）。
+  - **0.1.8：收尾打磨**（2026-12-10，所有者问"还有什么想加/修/完善的"后的审计轮。审计确认：延迟已报
+    （`OnReset` 里 `SetLatency`，重采样开时 `LatencyHostFrames()`）、`resampler_test` 本地全过 24 项
+    （44.1 无转换 + 48/88.2/96/32 kHz：通带纹波 0.0003 dB、阻带 ~105 dB、块大小无关性逐位一致、脉冲位置对上）、
+    窗口位置/最大化状态持久化、Shift 细调都在，无需动）。三件实事：
+    1. **DSP Info 页显示自身版本**：头栏右侧加 "KernAmp 0.1.8"（`PLUG_VERSION_STR`，`DspInfoView.cpp` 直接
+       include `config.h`——panel 库的 include 目录就是 `vst/KernAmp/`，CI 同样能解析）。之前 UI 里没有任何地方
+       能回答"这是哪个版本"；这页现在兼任 About。几何：文本框 `R-140..R-38`，紧贴关闭键 `R-38..R-12`，不相撞。
+    2. **fork-release.yml 的 tag 跟随实际版本**：原来硬编码 `v0.1.1-standalone`，之后每次构建都会发成错误的
+       版本名。现在从 zip 文件名解版本（分支构建带 `-<sha>` 后缀，正则两者都收；解不出就报错退出，绝不发错标签）。
+    3. **README 换新图标**：标题右侧放 `images/knob-icon-256.png`（0.1.7 的 GAIN 旋钮图标的深色底变体），
+       删除无引用的旧 `images/logo.jpg`（0.1.6 的 amp-head 设计，已被替换）。
+    本地 QA 补强（`scripts/qa_syntax_check.sh`，QA 工具不入库）：第二遍用 `-Dsmall=char -Dnear= -Dfar= -Dhyper=long`
+    模拟 MSVC `rpcndr.h` 的 MIDL 伪修饰符宏——0.1.7 那个只在 CI 上炸的坑，现在本地同样炸在同一行；负测试
+    （复原 `HICON small`）确认第一遍静默通过、第二遍精确捕获。
 - DSP Info 页（底栏按钮）：固件版本、DSP 构建日期（X/Versions.xml）、段文件 MD5、引擎设置、实时帧数 / MIPS / DSP 负载 / 寄存器。
+  头栏右侧显示自身版本 "KernAmp x.y.z"（0.1.8 起，`PLUG_VERSION_STR`，这页兼任 About）。
   实时值由音频线程在两个 block 之间快照（seqlock），UI 不直接碰运行中的核心。
 - 旋钮都是无限位编码器（和真机一样）：旋钮帽随手转动，标记不代表数值；TYPE / BROWSE 按格步进。
 - Windows VST3 可以在 macOS 上交叉编译：`vst/cmake/WindowsCrossClangCl.cmake`（clang-cl + lld-link + `xwin splat` 的 MSVC CRT / SDK，

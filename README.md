@@ -1,5 +1,7 @@
 # KernAmp
 
+<img src="images/knob-icon-256.png" width="128" align="right" alt="KernAmp: the GAIN knob with its LED ring" title="KernAmp">
+
 **Run a Kemper Profiler's own DSP firmware on your computer, as a VST3 plug-in or a standalone app.**
 
 KernAmp emulates the Motorola DSP56720 that does the audio processing inside a Kemper Profiler. It is a 24-bit
