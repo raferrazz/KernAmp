@@ -28,6 +28,8 @@
 #include "panel/BottomBar.h"
 #include "panel/AppChrome.h"   // the standalone app's own chrome (empty outside the Windows app)
 #include "panel/RigManagerView.h"
+#include "panel/PresetBank.h"
+#include "panel/PresetBrowserView.h"
 #include "panel/DspInfoView.h"
 #include "panel/EffectButtonsView.h"
 
@@ -42,7 +44,11 @@
 
 namespace kernamp { class RmLink; }   // Rig Manager over the network (net/RmLink.h)
 
-const int kNumPresets = 1;
+// The host-facing preset bank: the .kap files of the shared preset folder (PresetBank) in name
+// order, plus one leading "Init" slot (the constructor defaults). A host preset menu item
+// recall goes through RestorePreset -> UnserializeState, exactly like a project recall; the
+// count is capped so a folder of thousands cannot pin a host's preset browser open.
+const int kNumPresets = 33;   // "Init" + up to 32 .kap files
 
 // v1a: the parameters we measured actually moving the processed amp path. Each is a real
 // iPlug2 IParam (so the host gets automation lanes + MIDI mapping for free) and maps to a live
@@ -74,6 +80,9 @@ enum EControlTags
   kCtrlPanel,     // the rack front panel
   kCtrlRigMgr,    // rig manager list (over the panel)
   kCtrlRigMgrBtn, // "Rig Manager" button
+  kCtrlPresets,   // preset browser list (over the panel, like the rig manager's)
+  kCtrlPresetsBtn,// "Presets" button
+  kCtrlABSlot,    // the A/B key: which slot is live (bottom bar, next to Presets)
   kCtrlDspInfo,   // DSP info page (over the panel)
   kCtrlLiveBtn,   // "Live" button (Live mode)
   kCtrlDspInfoBtn, // "DSP Info" button
@@ -116,6 +125,14 @@ public:
   // The host's copy of the parameters is made after the constructor seeded them from the rig: brought in
   // line with the rig here (see the .cpp).
   void OnHostIdentified() override;
+
+  // ---- presets (0.1.9): the browser + the host bank ride the same state chunk ----
+  void TogglePresets();          // the "Presets" key: the browser over the panel
+  void SavePreset(std::string& name);   // browser Save / host ModifyCurrentPreset path; returns the saved name
+  bool LoadPresetFile(const std::string& path);   // a .kap file -> UnserializeState, exactly a project recall
+  void ToggleAB();               // the A/B key: swap the live state with the other slot's snapshot
+  bool OnPresetScan();           // (re)build the host bank from the .kap folder; true when it changed
+  std::string CurrentPresetName() const { return mPresetName; }
 
 #if IPLUG_DSP
   void ProcessBlock(sample** inputs, sample** outputs, int nFrames) override;
@@ -168,6 +185,27 @@ private:
   std::unique_ptr<kernamp::RmLink> mRmLink;
   int mPanelMode = 2;                      // browser
   std::string mImportNote;                 // result of the last kaos.bin import (status line)
+
+  // ---- presets / A-B (UI thread) ----
+  std::string mPresetName;                 // the loaded preset ("" = none); also the A/B label source
+  std::vector<std::string> mPresetNames;   // the .kap names of the last bank scan (OnPresetScan)
+  // A/B compare: two snapshots of the full state (SerializeState's chunk). Slot A is captured when
+  // the engine warms the first time (or after a project/preset recall), B on the first switch away
+  // from A; toggling swaps the live state for the other slot's chunk (UnserializeState). The
+  // chunks are plain IByteChunks, copied cheaply (a few KB).
+  struct ABState {
+    iplug::IByteChunk chunk;   // the snapshot
+    bool valid = false;         // a chunk was captured
+    std::string name;           // what the slot holds ("A: <rig>", for the key's tooltip line)
+  };
+  ABState mAB[2];
+  bool mABLive = true;                     // true = A is live, false = B
+  // OnIdle's cheap dirty check for the A slot (the sizes/paths it last captured): avoids a
+  // SerializeState per tick when nothing moved
+  size_t mABEditsSize = (size_t)-1;
+  std::string mABRig;
+  void CaptureAB(int slot);                // snapshot the live state into a slot
+  void UpdateABButton();                   // the key's label follows the live slot
 
   kernamp::Config mConfig;
   bool mConfigLoadedOnce = false;

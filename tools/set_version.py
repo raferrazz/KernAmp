@@ -22,7 +22,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VST = os.path.join(ROOT, "vst", "KernAmp")
 CONFIG_H = os.path.join(VST, "config.h")
 CMAKE = os.path.join(VST, "CMakeLists.txt")
-PLISTS = [os.path.join(VST, "resources", n) for n in ("KernAmp-VST3-Info.plist", "KernAmp-macOS-Info.plist")]
+PLISTS = [os.path.join(VST, "resources", n) for n in
+          ("KernAmp-VST3-Info.plist", "KernAmp-CLAP-Info.plist", "KernAmp-macOS-Info.plist")]
 RC = os.path.join(VST, "resources", "main.rc")
 
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")

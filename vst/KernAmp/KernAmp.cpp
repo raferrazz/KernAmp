@@ -155,7 +155,10 @@ static inline sample FromDsp24(int32_t v, double gain)
 // ---- construction ----------------------------------------------------------
 
 KernAmp::KernAmp(const InstanceInfo& info)
-: Plugin(info, MakeConfig(kNumParams, kNumPresets))
+// iplug:: qualified: with CLAP_API, unqualified 'Plugin' in KernAmp's base scopes finds the
+// INJECTED-CLASS-NAME of clap::helpers::Plugin (IPlugCLAP's base) instead of the namespace
+// alias, and the ctor call fails to compile. The upstream CLAP examples qualify it the same way.
+: iplug::Plugin(info, MakeConfig(kNumParams, kNumPresets))
 {
   // NOTE: nothing heavy here -- no DSP, no threads, never throws (scanner safety).
   kernamp::LoadConfig(mConfig);   // best-effort; leaves mConfig empty if no file yet
@@ -187,12 +190,31 @@ KernAmp::KernAmp(const InstanceInfo& info)
     kernamp::RackSettings rs;
     rs.segDir = mConfig.segDir;
     rs.fwDir = mConfig.fwDir;
-  rs.model = mConfig.model;
     rs.model = mConfig.model;
     rs.rigPath = mConfig.rigStream;
     mRack.SetPedalLinks(mConfig.pedalLinks);   // SYSTEM > pedal links, a device setting (config.json)
     mRack.Configure(rs);
     SeedParamsFromModel(false);
+  }
+
+  // The host-facing preset bank (0.1.9): "Init" (the constructor defaults, what a fresh instance
+  // starts with) followed by the shared folder's .kap files in name order. Declared once, here,
+  // because iPlug2 sizes the bank at construction (MakeConfig above) and a host reads the names
+  // right after init. New/removed files are picked up by the next instantiation; the in-plugin
+  // browser always reads the folder live. Files that fail the read (corrupt, huge) are skipped
+  // rather than poisoning the host menu. No file IO failure here may break the plugin: Scan()
+  // returns an empty list on any problem and the bank is just "Init".
+  {
+    MakeDefaultPreset("Init", 1);   // slot 0: the defaults (an empty chunk never loads a stale rig)
+    for (const auto& pf : kernamp::PresetBank::Scan())
+    {
+      if (!pf.error.empty()) continue;
+      iplug::IByteChunk chunk;
+      std::string error;
+      if (kernamp::PresetBank::Read(pf.path, chunk, error))
+        MakePresetFromChunk(pf.name.c_str(), chunk);
+    }
+    OnPresetScan();   // remember the name set (the browser's first Open does not need to rescan)
   }
   mRack.onSent = [this](int n, int v) {   // audio thread; feeds the test driver's dumps
     mNrpnSent.fetch_add(1, std::memory_order_relaxed);
@@ -270,40 +292,73 @@ KernAmp::KernAmp(const InstanceInfo& info)
     x += 142.f;
     pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 100), click([this] { OnChooseSegmentsClicked(); }),
       "Segments...", nullptr), kCtrlSegmentsBtn);
-    x += 118.f;
+    // (0.1.9) the two new keys -- Presets (RIGS) and A/B (ENGINE) -- took 186 px of the status
+    // window's width; the gaps between keys were re-spaced (10 -> 8 within a group, 18 -> 14
+    // between groups) to give the status line back room (372 -> 254 px).
+    x += 114.f;
     pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 66), click([this] { OnLoadRigClicked(); }),
       "Rig...", "RIGS"), kCtrlLoadRig);
-    x += 76.f;
+    x += 74.f;
     pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 104), click([this] { ToggleRigManager(); }),
       "Rig Manager", nullptr), kCtrlRigMgrBtn);
-    x += 122.f;
+    x += 112.f;
+    // Presets (0.1.9): the browser over the panel, like the rig manager's; in the RIGS group,
+    // right of Rig Manager.
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 86), click([this] { TogglePresets(); }),
+      "Presets", nullptr), kCtrlPresetsBtn);
+    x += 100.f;
     pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 88), click([this] { ToggleDspInfo(); }),
       "DSP Info", "VIEW"), kCtrlDspInfoBtn);
-    x += 98.f;
+    x += 96.f;
     // status: engine state, firmware version, DSP load (the NRPN debug sender was removed 2026-11-19)
     pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 62), [this](IControl* c) { SplashClickActionFunc(c); ShowSizeMenu(c); },
       "Size...", nullptr), kCtrlSizeBtn);
-    x += 80.f;
+    x += 70.f;
     // Live mode (2026-11-19): the "Live Mode" parameter
     pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 70), click([this] { ToggleLiveMode(); }),
       "Live: Off", "ENGINE"), kCtrlLiveBtn);
-    x += 88.f;
+    x += 84.f;
 #ifdef KERNAMP_RIGMANAGER_NET
     // Rig Manager network device: off until turned on here (per instance, not saved; 2026-11-19)
     pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 96), click([this] { ToggleRmLink(); }),
       "RM Link: Off", nullptr), kCtrlRmLinkBtn);
-    x += 114.f;
+    x += 104.f;
+    // A/B compare (0.1.9): swaps the live state with the other slot's snapshot (see ToggleAB).
+    // In the ENGINE group, after RM Link; the label shows which slot is live.
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 64), click([this] { ToggleAB(); }),
+      "A/B: A", nullptr), kCtrlABSlot);
+    x += 78.f;
+#else
+    // without the RM Link key the A/B key still belongs after Live, in the ENGINE group
+    pGraphics->AttachControl(new kernamp::PanelButtonControl(cell(x, 64), click([this] { ToggleAB(); }),
+      "A/B: A", nullptr), kCtrlABSlot);
+    x += 78.f;
 #endif
     // effect buttons I-IIII (2026-11-21): the Remote / Stage keys the rack panel lacks (panel/EffectButtonsView.h)
     pGraphics->AttachControl(new kernamp::EffectButtonsView(cell(x, 172), mRack, [this] { FlushPanelWrites(); RedrawPanel(); }),
                              kCtrlFxButtons);
-    x += 190.f;
+    x += 186.f;
     pGraphics->AttachControl(new kernamp::StatusDisplayControl(cell(x, bar.W() - x)), kCtrlStatus);
 
     // Rig manager: the rig folder as a list over the rack panel (Rig Manager button toggles it)
     auto* rigMgr = new kernamp::RigManagerView(content.GetFromTop(kernamp::RackPanel::kH), mRack, [this]() { RedrawPanel(); });
     pGraphics->AttachControl(rigMgr, kCtrlRigMgr);
     rigMgr->Hide(true);
+    // Preset browser (0.1.9): the .kap files of the shared folder, over the panel like the rig
+    // manager. Loading goes through LoadPresetFile (UnserializeState, a project-recall code
+    // path); saving serializes the live state and hands the name back for the header.
+    auto* presets = new kernamp::PresetBrowserView(
+        content.GetFromTop(kernamp::RackPanel::kH),
+        [this](const std::string& path) { return LoadPresetFile(path); },
+        [this](std::string& name) {
+          const std::string before = mPresetName;
+          SavePreset(name);
+          if (name.empty()) mPresetName = before;   // not saved: keep showing what is live
+          return !name.empty();
+        },
+        [this]() { RedrawPanel(); });
+    pGraphics->AttachControl(presets, kCtrlPresets);
+    presets->Hide(true);
     // DSP info: firmware / program / engine / registers, over the panel (DSP Info button)
     auto* dspInfo = new kernamp::DspInfoView(content.GetFromTop(kernamp::RackPanel::kH), mRack,
       [this](const std::string& model) {   // switch MK1 / MK2: stored, engine re-warmed
@@ -330,6 +385,7 @@ KernAmp::KernAmp(const InstanceInfo& info)
     UpdateStatusText();
     UpdateRmLinkButton();
     UpdateLiveButton();
+    UpdateABButton();
   };
 #endif
 }
@@ -591,19 +647,36 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
     return pos;
   }
   pos = chunk.Get(&version, pos);
+  if (pos < 0) return pos;
+  // (0.1.9, the CLAP minefield part) Version and every count/length below are validated before
+  // use: a state chunk is no longer something only our own SerializeState wrote. A CLAP/VST3
+  // host hands us whatever bytes it has (another plugin's state it copied by mistake, a truncated
+  // project, a preset from a future version), and the old reader would happily read a 2 GB edit
+  // count out of four bytes and spin. Unknown future versions load their tail as parameters,
+  // exactly like a v4 chunk with extra fields we do not know yet (forward compatibility: the
+  // preset is not lost, the fields we do not understand are skipped).
+  if (version < 1 || version > 0xFFFF) version = 1;
   WDL_String rig;
   if (pos >= 0) pos = chunk.GetStr(rig, pos);
+  if (pos >= 0 && rig.GetLength() > 4096) { rig.Set(""); pos = -1; }   // a rig path of this size is hostile
   std::map<int, int> edits;
   if (pos >= 0 && version >= 2)
   {
     int32_t count = 0;
     pos = chunk.Get(&count, pos);
-    for (int32_t i = 0; i < count && pos >= 0; ++i)
+    if (pos >= 0)
     {
-      int32_t n = 0, v = 0;
-      pos = chunk.Get(&n, pos);
-      if (pos >= 0) pos = chunk.Get(&v, pos);
-      if (pos >= 0) edits[n] = v;
+      if (count < 0 || count > 4096) { pos = -1; }   // more edits than the panel model can hold: hostile
+      else
+      {
+        for (int32_t i = 0; i < count && pos >= 0; ++i)
+        {
+          int32_t n = 0, v = 0;
+          pos = chunk.Get(&n, pos);
+          if (pos >= 0) pos = chunk.Get(&v, pos);
+          if (pos >= 0) edits[n] = v;
+        }
+      }
     }
   }
   if (pos < 0) return pos;
@@ -663,6 +736,10 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
     {
       double v = 0.0;
       pos = chunk.Get(&v, pos);
+      // (0.1.9) NaN/inf in a saved parameter cannot happen from our own writer (Set clamps),
+      // but a hand-edited or foreign chunk can carry it -- and a NaN parameter poisons the
+      // audio path (it propagates through every block). Clamp instead: outside = nearest edge.
+      if (!(v == v) || v > 1e30 || v < -1e30) v = 0.0;
       if (pos >= 0) GetParam(p)->Set(v);
     }
     OnParamReset(kPresetRecall);
@@ -680,6 +757,140 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
   // for the one that stays loaded, and priming would play them on it -- that rig's own values instead.
   if (!exists) SeedParamsFromModel(false);
   return pos;
+}
+
+// ---- presets + A/B compare (0.1.9) ---------------------------------------------
+// The browser's files, the host's bank and the A/B slots all hold the same thing: the state chunk
+// SerializeState writes (see "project state" above). One format means a preset saved in the browser
+// loads through a host's preset menu, through a project recall and through A/B -- all roads go
+// through UnserializeState, so there is exactly one code path to test and one to trust.
+
+void KernAmp::CaptureAB(int slot)
+{
+  mAB[slot].chunk.Clear();
+  if (SerializeState(mAB[slot].chunk))
+  {
+    mAB[slot].valid = true;
+    // the dirty-check fields follow what was captured (only for the live slot A; B is frozen)
+    if (slot == 0)
+    {
+      mABEditsSize = mRack.Model().Edits().size();
+      mABRig = mRack.Settings().rigPath;
+    }
+    const std::string label = slot == 0 ? "A" : "B";
+    if (!mPresetName.empty()) mAB[slot].name = label + ": " + mPresetName;
+    else
+    {
+      const std::string& rig = mRack.Settings().rigPath;
+      const size_t sep = rig.find_last_of("\\/");
+      mAB[slot].name = label + ": " + (sep == std::string::npos ? std::string("no rig") : rig.substr(sep + 1));
+    }
+  }
+}
+
+void KernAmp::UpdateABButton()
+{
+  IGraphics* g = GetUI();
+  if (!g) return;
+  if (auto* c = dynamic_cast<kernamp::PanelButtonControl*>(g->GetControlWithTag(kCtrlABSlot)))
+  {
+    const char* want = mABLive ? "A/B: A" : "A/B: B";
+    if (strcmp(c->GetLabelStr(), want) != 0)
+    {
+      c->SetLabelStr(want);
+      c->SetLit(!mABLive);   // B lights: it is the "away" slot you compare against
+      c->SetDirty(false);
+    }
+  }
+}
+
+void KernAmp::ToggleAB()
+{
+  // First use: slot A holds what is live now; B starts empty and takes the live state on the
+  // first switch to it (the first press is "hold this, let me change things").
+  if (!mAB[0].valid) CaptureAB(0);
+  const int from = mABLive ? 0 : 1, to = mABLive ? 1 : 0;
+  if (!mAB[to].valid)
+  {
+    if (to == 1) { CaptureAB(1); mABLive = false; UpdateABButton(); return; }
+  }
+  // swap: the live state's snapshot goes into the slot we leave, the target's chunk becomes live.
+  // The slots hold full state (rig + edits + params), so a swap re-warms the engine when the rigs
+  // differ -- the same behaviour as a preset load, one code path.
+  CaptureAB(from);
+  if (mAB[to].valid)
+    UnserializeState(mAB[to].chunk, 0);
+  mABLive = !mABLive;
+  UpdateABButton();
+  RedrawPanel();
+}
+
+bool KernAmp::OnPresetScan()
+{
+  // Read the folder once; remember the name set so the next call can tell "changed" cheaply.
+  // The host bank itself is declared once in the constructor (iPlug2 has no API to resize the
+  // preset list after init), so this tracks only whether a rescan is worth announcing: the
+  // browser always rescans live from disk, and the constructor's bank catches new names on the
+  // next instantiation (a reopen of the project, a rescan of the plugin). True = names changed.
+  std::vector<std::string> names;
+  for (const auto& pf : kernamp::PresetBank::Scan())
+  {
+    if (!pf.error.empty()) continue;
+    if ((int)names.size() < kNumPresets - 1) names.push_back(pf.name);
+  }
+  bool changed = names != mPresetNames;
+  mPresetNames = names;
+  return changed;
+}
+
+void KernAmp::SavePreset(std::string& name)
+{
+  std::string error;
+  IByteChunk chunk;
+  if (!SerializeState(chunk))
+  {
+    name.clear();
+    return;
+  }
+  const std::string path = kernamp::PresetBank::Save(name, chunk, error);
+  if (path.empty())
+  {
+    name = "";   // the browser shows error already; an empty name means "did not save"
+    return;
+  }
+  mPresetName = name;
+  // the host bank follows the folder (the file may be new): cheap rescan next idle is enough,
+  // but the slot list the host sees must contain the name now -- RebuildPresetList happens in
+  // OnIdle when the browser is closed, or right here when the UI is up.
+  OnPresetScan();
+}
+
+bool KernAmp::LoadPresetFile(const std::string& path)
+{
+  std::string error;
+  IByteChunk chunk;
+  if (!kernamp::PresetBank::Read(path, chunk, error)) return false;
+  const int pos = UnserializeState(chunk, 0);
+  if (pos < 0) return false;
+  // the preset's name is the file's (a .kap that came off disk keeps its name; a host recall of a
+  // bank slot keeps the slot's name because RestorePreset set it first -- see the bank's scan)
+  const std::string fn = path;
+  const size_t slash = fn.find_last_of("/\\"), dot = fn.find_last_of('.');
+  mPresetName = fn.substr(slash + 1, dot == std::string::npos ? std::string::npos : dot - slash - 1);
+  return true;
+}
+
+void KernAmp::TogglePresets()
+{
+  IGraphics* g = GetUI();
+  if (!g) return;
+  auto* v = dynamic_cast<kernamp::PresetBrowserView*>(g->GetControlWithTag(kCtrlPresets));
+  if (!v) return;
+  if (auto* rm = g->GetControlWithTag(kCtrlRigMgr)) rm->Hide(true);
+  if (auto* di = g->GetControlWithTag(kCtrlDspInfo)) di->Hide(true);
+  if (v->IsHidden()) v->Open(mPresetName);
+  else v->Hide(true);
+  RedrawPanel();
 }
 
 void KernAmp::OnLoadRigClicked()
@@ -1094,6 +1305,11 @@ void KernAmp::OnIdle()
   }
   if (mRack.TakeRedraw()) RedrawPanel();   // e.g. a notice on the LCD timed out
   if (mRack.TakeProfileChanged()) { SeedParamsFromModel(true); RedrawPanel(); }   // a new profile's amp values
+  // A/B (0.1.9): the A slot follows the state whenever it is the live one and the user changed
+  // something (a knob, a rig) -- so "A" always means "what I am hearing and editing", and the
+  // swap only needs to restore B. Cheap: SerializeState is a few hundred bytes, once a tick.
+  if (mABLive && (mRack.Model().Edits().size() != mABEditsSize || mRack.Settings().rigPath != mABRig))
+    CaptureAB(0);
   if (!mUiTest.empty()) RunUiTestStep();
 #endif
 }

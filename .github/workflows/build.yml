@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Fetch iPlug2 and the VST3 SDK
+      - name: Fetch iPlug2, the VST3 SDK and the CLAP SDK
         run: bash vst/bootstrap.sh
 
       # 10.15: std::filesystem. The arm64 slice starts at macOS 11 regardless.
@@ -76,7 +76,7 @@ jobs:
         run: >
           bash .github/scripts/run-logged.sh "macOS build"
           cmake --build build/vst --config Release
-          --target KernAmp-vst3 KernAmp-app dsp56kTestRunner resampler_test rm_net_test
+          --target KernAmp-vst3 KernAmp-clap KernAmp-app dsp56kTestRunner resampler_test rm_net_test
           -- -quiet
 
       - name: Engine unit tests (arm64 JIT)
@@ -96,7 +96,7 @@ jobs:
 
       - name: Resampler and Rig Manager protocol tests
         run: |
-          for t in resampler_test rm_net_test; do
+          for t in resampler_test state_test rm_net_test; do
             exe="$(find build/vst -type f -perm -u+x -name "$t" -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
             bash .github/scripts/run-logged.sh "$t" "$exe"
           done
@@ -105,9 +105,10 @@ jobs:
         run: |
           set -euo pipefail
           vst="$(find build/vst/out -maxdepth 2 -type d -name KernAmp.vst3 | head -n 1)"
+          clap="$(find build/vst/out -maxdepth 2 -type d -name KernAmp.clap | head -n 1)"
           app="$(find build/vst/out -maxdepth 2 -type d -name KernAmp.app | head -n 1)"
-          test -n "$vst" && test -n "$app"
-          for b in "$vst" "$app"; do
+          test -n "$vst" && test -n "$clap" && test -n "$app"
+          for b in "$vst" "$clap" "$app"; do
             exe="$b/Contents/MacOS/KernAmp"
             archs="$(lipo -archs "$exe")"
             echo "$exe: $archs"
@@ -119,10 +120,11 @@ jobs:
             done
           done
           # not a Developer ID signature: an ad-hoc one, so the bundles are consistently signed
-          codesign --force --deep --sign - "$vst" "$app"
-          codesign --verify --deep --strict --verbose=2 "$vst" "$app"
+          codesign --force --deep --sign - "$vst" "$clap" "$app"
+          codesign --verify --deep --strict --verbose=2 "$vst" "$clap" "$app"
           echo "VST3_BUNDLE=$vst" >> "$GITHUB_ENV"
           echo "APP_BUNDLE=$app" >> "$GITHUB_ENV"
+          echo "CLAP_BUNDLE=$clap" >> "$GITHUB_ENV"
 
       - name: Package
         run: |
@@ -130,6 +132,7 @@ jobs:
           stage="dist/stage"
           mkdir -p "$stage"
           ditto "$VST3_BUNDLE" "$stage/KernAmp.vst3"
+          ditto "$CLAP_BUNDLE" "$stage/KernAmp.clap"
           ditto "$APP_BUNDLE" "$stage/KernAmp.app"
           sed -e "s|@VERSION@|${{ needs.version.outputs.package }}|" -e "s|@COMMIT@|$GITHUB_SHA|" vst/dist/README.txt > "$stage/README.txt"
           cp LICENSE "$stage/LICENSE.txt"
@@ -163,7 +166,7 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      - name: Fetch iPlug2 and the VST3 SDK
+      - name: Fetch iPlug2, the VST3 SDK and the CLAP SDK
         run: bash vst/bootstrap.sh
 
       # clang-cl (Visual Studio's LLVM toolset): the compiler the Windows build has been made with so far
@@ -183,7 +186,7 @@ jobs:
         run: >
           bash .github/scripts/run-logged.sh "Windows build"
           cmake --build build/vst --config Release
-          --target KernAmp-vst3 KernAmp-app dsp56kTestRunner resampler_test rm_net_test
+          --target KernAmp-vst3 KernAmp-clap KernAmp-app dsp56kTestRunner resampler_test rm_net_test
           -- -m -v:m -nologo
 
       - name: Engine unit tests (x86-64 JIT)
@@ -193,7 +196,7 @@ jobs:
 
       - name: Resampler and Rig Manager protocol tests
         run: |
-          for t in resampler_test rm_net_test; do
+          for t in resampler_test state_test rm_net_test; do
             exe="$(find build/vst -type f -name "$t.exe" -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
             bash .github/scripts/run-logged.sh "$t" "$exe"
           done
@@ -204,6 +207,8 @@ jobs:
           vst="build/vst/out/KernAmp.vst3"
           dll="$vst/Contents/x86_64-win/KernAmp.vst3"
           test -f "$dll"
+          clap="build/vst/out/KernAmp.clap"
+          test -f "$clap"
           ls -la "$vst/Contents" "$vst/Contents/x86_64-win"
           # static CRT (nothing to install next to the DLL) and the VST3 entry point
           vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
@@ -215,6 +220,12 @@ jobs:
             exit 1
           fi
           "$dumpbin" -nologo -exports "$dll" | grep -q GetPluginFactory || { echo "::error::$dll does not export GetPluginFactory"; exit 1; }
+          "$dumpbin" -nologo -dependents "$clap" | tee deps.txt
+          if grep -i -E 'vcruntime|msvcp|ucrtbase|api-ms-win-crt' deps.txt; then
+            echo "::error::$clap needs the Visual C++ runtime (expected the static CRT)"
+            exit 1
+          fi
+          "$dumpbin" -nologo -exports "$clap" | grep -q clap_entry || { echo "::error::$clap does not export clap_entry"; exit 1; }
           rm -f deps.txt
           # the standalone app: KernAmp.exe, static CRT like the DLL, GUI subsystem (no console window)
           exe="build/vst/out/KernAmp.exe"
@@ -228,12 +239,13 @@ jobs:
           stage="dist/stage"
           mkdir -p "$stage"
           cp -R "$vst" "$stage/KernAmp.vst3"
+          cp "$clap" "$stage/KernAmp.clap"
           cp "$exe" "$stage/KernAmp.exe"
           sed -e "s|@VERSION@|${{ needs.version.outputs.package }}|" -e "s|@COMMIT@|$GITHUB_SHA|" vst/dist/README.txt > "$stage/README.txt"
           cp LICENSE "$stage/LICENSE.txt"
           # CRLF for Notepad
           sed -i 's/$/\r/' "$stage/README.txt" "$stage/LICENSE.txt"
-          (cd "$stage" && 7z a -tzip -mx=9 "../$PACKAGE.zip" KernAmp.vst3 KernAmp.exe README.txt LICENSE.txt)
+          (cd "$stage" && 7z a -tzip -mx=9 "../$PACKAGE.zip" KernAmp.vst3 KernAmp.clap KernAmp.exe README.txt LICENSE.txt)
           7z l "dist/$PACKAGE.zip" | tail -n 3
           sha256sum "dist/$PACKAGE.zip"
 

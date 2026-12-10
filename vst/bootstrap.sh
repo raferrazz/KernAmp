@@ -15,6 +15,18 @@ readonly IPLUG2_COMMIT="5c2df9dce3f5258acfeff3846a6a9563f382212c"   # 2026-08-01
 readonly IPLUG2_REPO="https://github.com/iPlug2/iPlug2.git"
 readonly VST3_SDK_REPO="https://github.com/steinbergmedia/vst3sdk.git"
 readonly VST3_SDK_TAG="v3.8.1_build_84"                             # commit 3cdf9ca5
+# CLAP (0.1.9): the SDK (header-only, MIT) + the helpers (wrapper glue, MIT) that iPlug2's
+# Scripts/cmake/CLAP.cmake expects at Dependencies/IPlug/{CLAP_SDK,CLAP_HELPERS}. Pinned
+# like everything else, AND AS A PAIR: the helpers' master references draft extensions
+# (param-hovered, mini-curve-display v2) that only exist in clap >= 1.2.11; SDK 1.2.5/1.2.9
+# do NOT compile against it (verified locally: type errors in host-proxy.hh / plugin.hh).
+#   SDK:       commit e0657772 "CLAP 1.2.11" (2026-12-02, the head of main; verified)
+#   helpers:   commit a380c978 (master, 2026-10-18 "Skip the clapParamsValue range check
+#              when paramsValue fails"; verified with git cat-file)
+readonly CLAP_SDK_REPO="https://github.com/free-audio/clap.git"
+readonly CLAP_SDK_COMMIT="e0657772aac32bb40ab383d9bc2e342ee77aab6a"   # CLAP 1.2.11
+readonly CLAP_HELPERS_REPO="https://github.com/free-audio/clap-helpers.git"
+readonly CLAP_HELPERS_COMMIT="a380c978f429103e08afc1d17e9efbf3e3c96ee2"
 
 set -euo pipefail
 
@@ -114,6 +126,63 @@ for f in \
 done
 if [ "$missing" -ne 0 ]; then
   echo "ERROR: $missing SDK source file(s) missing — SDK/iPlug2 version mismatch." >&2
+  exit 1
+fi
+
+echo "== CLAP SDK =="
+# iPlug2's Scripts/cmake/CLAP.cmake expects (like VST3.cmake, it only checks for the include
+# DIRECTORY, so an empty stub would silently disable CLAP — validated below):
+#   Dependencies/IPlug/CLAP_SDK/include/clap/clap.h  (the header-only SDK)
+#   Dependencies/IPlug/CLAP_HELPERS/include/clap/helpers/...  (the wrapper glue IPlugCLAP builds on)
+CLAP_DIR="$IPLUG2_DIR/Dependencies/IPlug/CLAP_SDK"
+CLAP_HELPERS_DIR="$IPLUG2_DIR/Dependencies/IPlug/CLAP_HELPERS"
+if [ ! -f "$CLAP_DIR/include/clap/clap.h" ]; then
+  echo "Fetching CLAP SDK ($CLAP_SDK_COMMIT) -> $CLAP_DIR"
+  tmp="$CLAP_DIR.clone"
+  rm -rf "$tmp"
+  git clone "$CLAP_SDK_REPO" "$tmp"
+  git -C "$tmp" checkout "$CLAP_SDK_COMMIT"
+  rm -rf "$CLAP_DIR"
+  mkdir -p "$CLAP_DIR"
+  cp -R "$tmp/include" "$CLAP_DIR/"
+  cp "$tmp/LICENSE" "$CLAP_DIR/" 2>/dev/null || true
+  rm -rf "$tmp"
+else
+  echo "CLAP SDK already present at $CLAP_DIR"
+fi
+if [ ! -d "$CLAP_HELPERS_DIR/include/clap/helpers" ]; then
+  echo "Fetching CLAP helpers (commit $CLAP_HELPERS_COMMIT) -> $CLAP_HELPERS_DIR"
+  tmp="$CLAP_HELPERS_DIR.clone"
+  rm -rf "$tmp"
+  git clone "$CLAP_HELPERS_REPO" "$tmp"
+  git -C "$tmp" checkout "$CLAP_HELPERS_COMMIT"
+  rm -rf "$CLAP_HELPERS_DIR"
+  mkdir -p "$CLAP_HELPERS_DIR"
+  cp -R "$tmp/include" "$CLAP_HELPERS_DIR/"
+  cp "$tmp/LICENSE" "$CLAP_HELPERS_DIR/" 2>/dev/null || true
+  rm -rf "$tmp"
+else
+  echo "CLAP helpers already present at $CLAP_HELPERS_DIR"
+fi
+
+echo "== Validating the source files CLAP.cmake references =="
+# the SDK headers IPlugCLAP and the helpers pull (the include dirs CLAP.cmake adds);
+# the helpers' own includes resolve inside include/clap/helpers (it is also an include dir)
+for f in \
+  include/clap/clap.h include/clap/entry.h include/clap/plugin.h include/clap/plugin-features.h \
+  include/clap/stream.h include/clap/events.h include/clap/id.h include/clap/ext/params.h \
+  include/clap/ext/state.h include/clap/ext/gui.h include/clap/ext/audio-ports.h include/clap/ext/latency.h ; do
+  if [ ! -f "$CLAP_DIR/$f" ]; then echo "  MISSING: $CLAP_DIR/$f"; missing=$((missing+1)); fi
+done
+for f in \
+  include/clap/helpers/plugin.hh include/clap/helpers/plugin.hxx \
+  include/clap/helpers/host.hh include/clap/helpers/host.hxx \
+  include/clap/helpers/event-list.hh include/clap/helpers/param-queue.hh \
+  include/clap/helpers/macros.hh include/clap/helpers/checking-level.hh ; do
+  if [ ! -f "$CLAP_HELPERS_DIR/$f" ]; then echo "  MISSING: $CLAP_HELPERS_DIR/$f"; missing=$((missing+1)); fi
+done
+if [ "$missing" -ne 0 ]; then
+  echo "ERROR: CLAP SDK file(s) missing — SDK/iPlug2 version mismatch." >&2
   exit 1
 fi
 

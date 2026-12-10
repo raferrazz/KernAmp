@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(KernAmp VERSION 0.1.8)
+project(KernAmp VERSION 0.1.9)
 
 # Honor CMAKE_MSVC_RUNTIME_LIBRARY for OUR targets (kempercore_z) so they match iPlug2's /MT
 # static runtime (iPlug2.cmake sets it). Without CMP0091 NEW the runtime falls back to the
@@ -84,10 +84,14 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
-# The plugin: standalone APP (fast debug loop) + VST3 (Ableton target).
+# The plugin: standalone APP (fast debug loop) + VST3 (Ableton target) + CLAP
+# (0.1.9: Bitwig, REAPER, Renoise and friends; the wrapper rides the same
+# SerializeState/UnserializeState as the VST3, so projects/presets carry over).
+# CLAP is conditional in iplug_add_plugin: without the SDK (bootstrap.sh not
+# run) the target is skipped, not an error.
 # ---------------------------------------------------------------------------
 iplug_add_plugin(${PROJECT_NAME}
-  FORMATS APP VST3
+  FORMATS APP VST3 CLAP
   LINK kempercore_z kernamp_panel
   SOURCES
     KernAmp.cpp
@@ -103,6 +107,8 @@ iplug_add_plugin(${PROJECT_NAME}
     panel/AppChrome.cpp
     panel/AppChrome.h
     panel/RigManagerView.cpp
+    panel/PresetBank.cpp
+    panel/PresetBrowserView.cpp
     panel/DspInfoView.cpp
     panel/EffectButtonsView.cpp
     panel/RackPanel.h
@@ -110,13 +116,13 @@ iplug_add_plugin(${PROJECT_NAME}
     KernAmpConfig.cpp
     KernAmpConfig.h
     resources/resource.h
-    ${IPLUG2_DIR}/WDL/fft.c   # WDL FFT -- required by the spectrum analyzer (ISpectrumSender)
+    ${IPLUG2_DIR}/WDL/fft.c   # WDL FFT -- required by the spectrum analyzer (ISender)
   RESOURCES
     resources/fonts/Roboto-Regular.ttf
 )
 
 # the firmware import (kaos.bin -> firmware folder + factory rigs)
-foreach(_t ${PROJECT_NAME}-app ${PROJECT_NAME}-vst3)
+foreach(_t ${PROJECT_NAME}-app ${PROJECT_NAME}-vst3 ${PROJECT_NAME}-clap)
   if(TARGET ${_t})
     target_link_libraries(${_t} PRIVATE kernamp_firmware)
   endif()
@@ -133,21 +139,25 @@ endforeach()
 # IGRAPHICS_DISABLE_VSYNC is iPlug2's own switch (IGraphicsWin.cpp); it is compiled into each plugin target
 # (an INTERFACE source that does not include config.h), so it is set on the targets, not in config.h.
 if(WIN32)
-  foreach(_t ${PROJECT_NAME}-app ${PROJECT_NAME}-vst3)
+  foreach(_t ${PROJECT_NAME}-app ${PROJECT_NAME}-vst3 ${PROJECT_NAME}-clap)
     if(TARGET ${_t})
       target_compile_definitions(${_t} PRIVATE IGRAPHICS_DISABLE_VSYNC)
     endif()
   endforeach()
 endif()
 
-# Embed Windows resources (the Roboto font) into the VST3 too. iPlug2's iplug_add_plugin only
-# compiles resources/main.rc into the APP target -- the VST3 gets no embedded font, so LoadFont
-# fails in-host and text does not render (the UI looks all-black). Add the .rc to the VST3 here.
-if(WIN32 AND TARGET ${PROJECT_NAME}-vst3)
+# Embed Windows resources (the Roboto font) into the VST3 and the CLAP. iPlug2's iplug_add_plugin
+# only compiles resources/main.rc into the APP target -- the plugin targets get no embedded font,
+# so LoadFont fails in-host and text does not render (the UI looks all-black). Add the .rc here.
+if(WIN32)
   set(_zrc "${CMAKE_CURRENT_SOURCE_DIR}/resources/main.rc")
   set_source_files_properties("${_zrc}" PROPERTIES
     COMPILE_FLAGS "/I\"${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts\" /I\"${CMAKE_CURRENT_SOURCE_DIR}/resources\"")
-  target_sources(${PROJECT_NAME}-vst3 PRIVATE "${_zrc}")
+  foreach(_t ${PROJECT_NAME}-vst3 ${PROJECT_NAME}-clap)
+    if(TARGET ${_t})
+      target_sources(${_t} PRIVATE "${_zrc}")
+    endif()
+  endforeach()
 endif()
 
 # Update-file (kaos.bin) unpacker, used by the plugin's firmware import; kaos_probe compares it with
@@ -198,6 +208,15 @@ if(MSVC)
   target_compile_definitions(resampler_test PRIVATE _USE_MATH_DEFINES NOMINMAX)
 endif()
 
+# The state/preset chunk format ("ZPH2" v4 + the hardened reader's caps): roundtrip,
+# truncation at every byte offset, hostile counts, fuzz, the legacy params-only layout.
+add_executable(state_test tests/state_test.cpp)
+set_target_properties(state_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+if(MSVC)
+  set_property(TARGET state_test PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  target_compile_definitions(state_test PRIVATE _USE_MATH_DEFINES NOMINMAX)
+endif()
+
 # End-to-end panel <-> engine test through RackEngine (BYOF data required at run time; see the file).
 add_executable(rack_e2e tests/rack_e2e.cpp panel/RackEngine.cpp)
 target_link_libraries(rack_e2e PRIVATE kernamp_panel kempercore_z)
@@ -244,7 +263,7 @@ if(MSVC)
   endforeach()
 endif()
 # the plugin's side (net/RmLink: RackEngine <-> the server), only in the plugin targets
-foreach(_t ${PROJECT_NAME}-app ${PROJECT_NAME}-vst3)
+foreach(_t ${PROJECT_NAME}-app ${PROJECT_NAME}-vst3 ${PROJECT_NAME}-clap)
   if(TARGET ${_t})
     target_sources(${_t} PRIVATE net/RmLink.cpp)
     target_link_libraries(${_t} PRIVATE kernamp_net)

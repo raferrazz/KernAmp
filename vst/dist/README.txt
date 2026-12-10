@@ -1,7 +1,7 @@
 KernAmp @VERSION@
 =================
 
-KernAmp runs a Kemper Profiler's own DSP firmware on your computer, as a VST3 plug-in or as a standalone app
+KernAmp runs a Kemper Profiler's own DSP firmware on your computer, as a VST3 or CLAP plug-in or as a standalone app
 (no DAW or plug-in host needed). It emulates the Profiler's DSP56720 chip instruction by instruction, so the sound
 comes from the firmware's own code, not from a model.
 
@@ -30,8 +30,8 @@ Settings and imported data are kept here, and every instance shares them:
 Installing on macOS (macOS 10.15 or newer; Apple silicon and Intel)
 -------------------------------------------------------------------
 
-1. Copy KernAmp.vst3 to ~/Library/Audio/Plug-Ins/VST3/
-   (or to /Library/Audio/Plug-Ins/VST3/ for all users).
+1. Copy KernAmp.vst3 to ~/Library/Audio/Plug-Ins/VST3/ and KernAmp.clap to
+   ~/Library/Audio/Plug-Ins/CLAP/ (or to /Library/Audio/... for all users).
 2. Copy KernAmp.app to your Applications folder if you want the standalone app.
 3. The builds are not signed with an Apple Developer ID and not notarized. macOS blocks files like these when
    they come from a download. To allow them, run this in Terminal (adjust the paths to where you put them):
@@ -93,3 +93,18 @@ License
 KernAmp is free software under the GNU General Public License, version 3 or later (LICENSE.txt). The source
 code of this build is the commit named above. KernAmp is a fork of Zamphenom by Andre Zaiats and uses the
 dsp56300 emulator, iPlug2 and the Steinberg VST3 SDK. VST is a trademark of Steinberg Media Technologies GmbH.
+
+Presets and the browser (new in 0.1.9)
+---------------------------------------
+
+The Presets key opens a browser over the rack panel. Save keeps the complete current sound
+(rig, panel edits, all parameters) as a .kap file under the settings folder (see above), and
+every instance shares that folder -- what you save in one, the others see. The A/B key next to
+Presets holds two full states and swaps them instantly, so you can compare two sounds without
+losing either. Hosts that show a plug-in preset menu list the same files, plus an "Init" slot.
+
+Known limits: the host-side preset list is read when the plug-in is created; a preset saved in
+one instance appears in another instance's host menu after that instance is recreated (the
+browser always shows the live folder). The in-plugin browser never asks before overwriting a
+preset with the same name -- Save means save. The CLAP build is new: it is built and its entry
+point checked by CI on both platforms, but it has not been tried in every CLAP host yet.
