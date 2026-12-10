@@ -106,6 +106,18 @@ int main() {
     std::string r2; std::vector<std::pair<int,int>> e2v;
     check(!parseV4(h, r2, e2v, p1), "negative edit count rejected");
   }
+  // 3b. hostile rig-string lengths, rejected BEFORE any copy: 0x7FFFFFFF is the exact length
+  //     that slips past IByteChunk::GetStr's own bound check (the signed pos+len wraps negative),
+  //     and a negative length would make it return a position that points backwards. The plugin
+  //     reader validates the length up front (same two caps); these chunks pin that contract.
+  { Chunk h; int32_t v = 4, big = 2147483647; h.put(&kMagic,4); h.put(&v,4); h.put(&big, 4);
+    std::string r2; std::vector<std::pair<int,int>> e2v;
+    check(!parseV4(h, r2, e2v, p1), "2^31-1 rig string length rejected");
+  }
+  { Chunk h; int32_t v = 4, neg = -1; h.put(&kMagic,4); h.put(&v,4); h.put(&neg, 4);
+    std::string r2; std::vector<std::pair<int,int>> e2v;
+    check(!parseV4(h, r2, e2v, p1), "negative rig string length rejected");
+  }
 
   // 4. fuzz: 2000 random chunks, all sizes
   { std::mt19937 rng(42); std::uniform_int_distribution<int> db(0,255);

@@ -74,6 +74,12 @@ The VST3 plug-in (for your DAW)
 
 The DLL is not code-signed.
 
+The CLAP plug-in (for hosts that load CLAP)
+-------------------------------------------
+
+Copy KernAmp.clap to C:\Program Files\Common Files\CLAP\ (make the folder if it is missing), then
+restart your host or make it rescan. The file is not code-signed either.
+
 
 Good to know
 ------------

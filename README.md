@@ -2,7 +2,7 @@
 
 <img src="images/knob-icon-1024.png" width="128" align="right" alt="KernAmp: the GAIN knob with its LED ring" title="KernAmp">
 
-**Run a Kemper Profiler's own DSP firmware on your computer, as a VST3 plug-in or a standalone app.**
+**Run a Kemper Profiler's own DSP firmware on your computer, as a VST3 or CLAP plug-in or a standalone app.**
 
 KernAmp emulates the Motorola DSP56720 that does the audio processing inside a Kemper Profiler. It is a 24-bit
 fixed-point chip from the DSP56300 family, and KernAmp emulates it instruction by instruction. On that chip it
@@ -84,8 +84,8 @@ KernAmp is a working prototype. It is played on macOS, and the Windows build has
 - **Latency:** the firmware adds 193 samples (4.4 ms) between input and main output, or 2.9 ms in Live mode.
   At 48 kHz the resampler adds about 2.35 ms more. None of this is reported to the host yet.
 - **Platforms:**
-  - macOS (universal: arm64 + x86-64): VST3 and standalone app.
-  - Windows x64: VST3 and standalone app (`KernAmp.exe`). The app has its own title bar and
+  - macOS (universal: arm64 + x86-64): VST3, CLAP and standalone app.
+  - Windows x64: VST3, CLAP and standalone app (`KernAmp.exe`). The app has its own title bar and
     preferences page drawn like the front panel (no native dialogs): audio through WASAPI
     (shared or exclusive mode), DirectSound or ASIO, MIDI inputs, all in the gear menu at the
     top right (Ctrl+,).
@@ -158,8 +158,9 @@ cmake --build build/examples --target kernamp_render -j
 
 ### The plug-in
 
-`vst/bootstrap.sh` fetches iPlug2 and the Steinberg VST3 SDK at pinned versions into `vst/iPlug2/`, which is
-not part of this repository. It also applies the two small iPlug2 patches in `vst/patches/`.
+`vst/bootstrap.sh` fetches iPlug2, the Steinberg VST3 SDK and the CLAP SDK at pinned versions into
+`vst/iPlug2/`, which is not part of this repository. It also applies the two small iPlug2 patches in
+`vst/patches/`.
 
 ```bash
 ./vst/bootstrap.sh
@@ -170,12 +171,12 @@ not part of this repository. It also applies the two small iPlug2 patches in `vs
 ```bash
 # single architecture, quick
 cmake -S vst/KernAmp -B build/vst -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build/vst --target KernAmp-vst3 KernAmp-app
+cmake --build build/vst --target KernAmp-vst3 KernAmp-clap KernAmp-app
 
 # universal binary (arm64 + x86-64) for macOS 10.15 and newer, as in the releases
 cmake -S vst/KernAmp -B build/vst-universal -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
-cmake --build build/vst-universal --config Release --target KernAmp-vst3 KernAmp-app
+cmake --build build/vst-universal --config Release --target KernAmp-vst3 KernAmp-clap KernAmp-app
 ```
 
 Without `CMAKE_OSX_DEPLOYMENT_TARGET`, CMake builds for the macOS version you build on, and the result does not
@@ -189,7 +190,7 @@ The builds are unsigned. If macOS quarantines a copy you moved from another mach
 ```bash
 cmake -S vst/KernAmp -B vst/KernAmp/build -G "Visual Studio 18 2026" -A x64 \
   -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_SUPPRESS_REGENERATION=ON
-cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3 KernAmp-app
+cmake --build vst/KernAmp/build --config Release --target KernAmp-vst3 KernAmp-clap KernAmp-app
 ```
 
 `--target KernAmp-app` builds the standalone `KernAmp.exe` (no DAW needed).
@@ -209,6 +210,7 @@ panel was added. The Windows builds in use so far are cross-compiled (below).
 |---|---|---|
 | `dsp56kTestRunner` | no | assembler, interpreter, JIT and JIT optimizer against each other |
 | `resampler_test` | no | host sample-rate conversion: pass band, aliasing, block-size independence, latency |
+| `state_test` | no | state/preset chunk format: roundtrip, truncation at every byte, hostile counts and lengths, fuzz, the legacy params-only layout |
 | `rm_net_test` | no | Rig Manager network protocol, against recorded traffic |
 | `rack_e2e` | yes | panel, rig loading, MIDI, STORE / UNDO and rig changes through the real engine |
 | `multi_e2e` | yes | two engines in one process give the same output as each one alone |
