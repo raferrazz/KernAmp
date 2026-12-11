@@ -663,10 +663,10 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
 
 - 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**。
 - **GitHub Actions**（2026-12-07，`.github/workflows/build.yml`）：push 到 `master` / `ci/**` 和对 `master` 的 PR 时，
-  先检查生成的工程里没有 fast-math 选项（见"构建"一节），再构建两个平台，跑三个不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
-  `resampler_test`；`rm_net_test`），各打一个 zip，作为 Actions artifact 保留 30 天：
-  `KernAmp-<版本>[-<短 sha>]-macOS-universal.zip`（KernAmp.vst3 + KernAmp.app + README.txt + LICENSE.txt）、
-  `KernAmp-<版本>[-<短 sha>]-Windows-x64.zip`（KernAmp.vst3 + README.txt + LICENSE.txt）。推 tag `vX.Y.Z` 时再建 GitHub
+  先检查生成的工程里没有 fast-math 选项（见"构建"一节），再构建两个平台，跑四个不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
+  `resampler_test`；`state_test`；`rm_net_test`），各打一个 zip，作为 Actions artifact 保留 30 天：
+  `KernAmp-<版本>[-<短 sha>]-macOS-universal.zip`（KernAmp.vst3 + KernAmp.clap + KernAmp.app + README.txt + LICENSE.txt）、
+  `KernAmp-<版本>[-<短 sha>]-Windows-x64.zip`（KernAmp.vst3 + KernAmp.clap + KernAmp.exe + README.txt + LICENSE.txt）。推 tag `vX.Y.Z` 时再建 GitHub
   Release（两个 zip + SHA256SUMS.txt；`vX.Y.Z-后缀` 是预发布；同一个 tag 重跑时只替换文件）。需要固件的端到端测试不在 CI 里。
   构建失败时 `.github/scripts/run-logged.sh` 把错误行写进 error annotation（不登录也能从 check-run API 读到）。
 - **版本号**：`tools/set_version.py X.Y.Z` 同时改 `config.h`（`PLUG_VERSION_STR` / `PLUG_VERSION_HEX`）、`CMakeLists.txt` 的

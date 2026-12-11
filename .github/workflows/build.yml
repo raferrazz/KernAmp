@@ -1,4 +1,4 @@
-# Build KernAmp for macOS (universal VST3 + app) and Windows x64 (VST3 + standalone app), run the tests that need no firmware,
+# Build KernAmp for macOS (universal VST3 + CLAP + app) and Windows x64 (VST3 + CLAP + standalone app), run the tests that need no firmware,
 # and package one zip per platform. Pushing a tag vX.Y.Z (or vX.Y.Z-something, a pre-release) also publishes
 # both zips as a GitHub release; the tag must match tools/set_version.py --check.
 #
@@ -76,7 +76,7 @@ jobs:
         run: >
           bash .github/scripts/run-logged.sh "macOS build"
           cmake --build build/vst --config Release
-          --target KernAmp-vst3 KernAmp-clap KernAmp-app dsp56kTestRunner resampler_test rm_net_test
+          --target KernAmp-vst3 KernAmp-clap KernAmp-app dsp56kTestRunner resampler_test state_test rm_net_test
           -- -quiet
 
       - name: Engine unit tests (arm64 JIT)
@@ -94,10 +94,14 @@ jobs:
           runner="$(find build/vst -type f -perm -u+x -name dsp56kTestRunner -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
           bash .github/scripts/run-logged.sh "dsp56kTestRunner x86_64" arch -x86_64 "$runner"
 
-      - name: Resampler and Rig Manager protocol tests
+      - name: Resampler, state and Rig Manager protocol tests
         run: |
           for t in resampler_test state_test rm_net_test; do
             exe="$(find build/vst -type f -perm -u+x -name "$t" -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
+            if [ -z "$exe" ]; then
+              echo "::error title=$t not built::no $t executable under build/vst -- the Build step's --target list must include it"
+              exit 1
+            fi
             bash .github/scripts/run-logged.sh "$t" "$exe"
           done
 
@@ -186,7 +190,7 @@ jobs:
         run: >
           bash .github/scripts/run-logged.sh "Windows build"
           cmake --build build/vst --config Release
-          --target KernAmp-vst3 KernAmp-clap KernAmp-app dsp56kTestRunner resampler_test rm_net_test
+          --target KernAmp-vst3 KernAmp-clap KernAmp-app dsp56kTestRunner resampler_test state_test rm_net_test
           -- -m -v:m -nologo
 
       - name: Engine unit tests (x86-64 JIT)
@@ -194,10 +198,14 @@ jobs:
           runner="$(find build/vst -type f -name dsp56kTestRunner.exe -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
           bash .github/scripts/run-logged.sh "dsp56kTestRunner Windows" "$runner"
 
-      - name: Resampler and Rig Manager protocol tests
+      - name: Resampler, state and Rig Manager protocol tests
         run: |
           for t in resampler_test state_test rm_net_test; do
             exe="$(find build/vst -type f -name "$t.exe" -path '*Release*' -not -path '*.build/*' -not -path '*.dir/*' | head -n 1)"
+            if [ -z "$exe" ]; then
+              echo "::error title=$t not built::no $t.exe under build/vst -- the Build step's --target list must include it"
+              exit 1
+            fi
             bash .github/scripts/run-logged.sh "$t" "$exe"
           done
 
@@ -298,10 +306,10 @@ jobs:
 
           | Download | Contents |
           |---|---|
-          | \`KernAmp-$PACKAGE-macOS-universal.zip\` | VST3 + standalone app, Apple silicon and Intel, macOS 10.15 or newer |
-          | \`KernAmp-$PACKAGE-Windows-x64.zip\` | VST3 + standalone app (KernAmp.exe), 64-bit Windows |
+          | \`KernAmp-$PACKAGE-macOS-universal.zip\` | VST3 + CLAP + standalone app, Apple silicon and Intel, macOS 10.15 or newer |
+          | \`KernAmp-$PACKAGE-Windows-x64.zip\` | VST3 + CLAP + standalone app (KernAmp.exe), 64-bit Windows |
 
-          The builds are not signed with a Developer ID or notarized (macOS) and not code-signed (Windows). On macOS, remove the quarantine flag after copying: \`xattr -dr com.apple.quarantine <path to KernAmp.vst3 / KernAmp.app>\`. The README.txt in each zip has the install steps.
+          The builds are not signed with a Developer ID or notarized (macOS) and not code-signed (Windows). On macOS, remove the quarantine flag after copying: \`xattr -dr com.apple.quarantine <path to KernAmp.vst3 / KernAmp.clap / KernAmp.app>\`. The README.txt in each zip has the install steps.
 
           Source code: [\`$TAG\`](https://github.com/$GH_REPO/tree/$TAG) (GPLv3).
           EOF

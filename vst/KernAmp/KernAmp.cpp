@@ -988,9 +988,22 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
   // exactly like a v4 chunk with extra fields we do not know yet (forward compatibility: the
   // preset is not lost, the fields we do not understand are skipped).
   if (version < 1 || version > 0xFFFF) version = 1;
+  // (0.1.9 hardened) The rig string's length is validated BEFORE GetStr copies anything.
+  // IByteChunk::GetStr checks "pos + len <= size" in a signed int: a hostile length
+  // (0x7FFFFFFF) wraps the sum negative, the check passes and WDL_String::Set then scans
+  // for the terminating NUL right past the chunk buffer -- a heap over-read on a corrupt,
+  // foreign or future chunk. The old after-the-fact GetLength() check came too late.
+  // 4096 stays far above any rig path; state_test's reader rejects oversize and negative
+  // lengths at this exact spot, and pins it with two hostile chunks of its own.
   WDL_String rig;
-  if (pos >= 0) pos = chunk.GetStr(rig, pos);
-  if (pos >= 0 && rig.GetLength() > 4096) { rig.Set(""); pos = -1; }   // a rig path of this size is hostile
+  if (pos >= 0)
+  {
+    int32_t rigLen = 0;
+    if (chunk.Get(&rigLen, pos) < 0 || rigLen < 0 || rigLen > 4096 || pos + 4 + rigLen > chunk.Size())
+      pos = -1;   // a rig path of this size (or past this chunk's end) is hostile
+    else
+      pos = chunk.GetStr(rig, pos);
+  }
   std::map<int, int> edits;
   if (pos >= 0 && version >= 2)
   {

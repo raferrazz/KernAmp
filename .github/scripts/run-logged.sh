@@ -8,6 +8,13 @@ set -uo pipefail
 
 title="$1"
 shift
+# An empty or missing command is always a bug in the calling step (a "find the built executable"
+# that found nothing -- see the Build step's --target list), never a failing test; bash would
+# only report "line 12: : command not found" and exit 127. Fail with a name instead.
+if [ -z "${1:-}" ]; then
+  echo "::error title=${title} (nothing to run)::run-logged.sh got an empty command -- the executable this step looks for was not found in the build tree (not built?)"
+  exit 127
+fi
 log="$(mktemp)"
 "$@" 2>&1 | tee "$log"
 rc=${PIPESTATUS[0]}
