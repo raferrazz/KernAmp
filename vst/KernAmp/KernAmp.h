@@ -32,6 +32,8 @@
 #include "panel/PresetBrowserView.h"
 #include "panel/DspInfoView.h"
 #include "panel/EffectButtonsView.h"
+#include "panel/TouchPanel.h"
+#include "panel/TouchSettings.h"
 
 #include <array>
 #include <atomic>
@@ -90,13 +92,17 @@ enum EControlTags
   kCtrlRmLinkBtn, // "RM Link" button: Rig Manager network device on / off (this instance)
   kCtrlFxButtons, // effect buttons I-IIII (the Remote's), with LEDs; right-click: assignment page
   kCtrlSegmentsBtn, // "Segments..." button: the folder with the user's DSP segment files
-  kCtrlAppSettings  // the standalone app's in-canvas preferences page (Windows app only)
+  kCtrlAppSettings, // the standalone app's in-canvas preferences page (Windows app only)
+  // (0.2.0, the touch UI) -- appended, every earlier tag keeps its number (guide 2.2: rack_e2e)
+  kCtrlTouchPanel,  // the touchscreen chassis (Big / Small layout)
+  kCtrlTouchLcd,    // its LCD window (slider bay + soft-key band + swipe paging)
+  kCtrlTouchSettings // the touch layouts' settings overlay (the gear)
 };
 
 using namespace iplug;
 using namespace igraphics;
 
-class KernAmp final : public Plugin, public kernamp::RackHost
+class KernAmp final : public Plugin, public kernamp::RackHost, public kernamp::TouchHost
 {
 public:
   KernAmp(const InstanceInfo& info);
@@ -117,6 +123,37 @@ public:
   int Mode() const override { return mPanelMode; }
   void SetMode(int mode) override { mPanelMode = mode; mRack.SetMode(mode); FlushPanelWrites(); RedrawPanel(); }
 
+  // ---- kernamp::TouchHost (the touch layouts, UI thread) ----
+  // The relocated bottom-bar actions and the telemetry the touch chassis draws. ImportKaos /
+  // SetSegmentFolder above carry the heavy lifting; these are the same entry points the classic
+  // bottom bar's keys use, from the overlay / drawer / gear.
+  void ImportKaosClicked() override { OnLoadUiDataClicked(); }
+  void ChooseSegmentsClicked() override { OnChooseSegmentsClicked(); }
+  void LoadRigClicked() override { OnLoadRigClicked(); }
+  void TogglePresets() override;
+  void ToggleRmLink() override;
+  void ToggleAB() override;
+  void ToggleLiveMode();
+  bool LiveModeOn() const override { return GetParam(kLiveMode)->Bool(); }
+  bool RmLinkOn() const override;
+  void ShowSizeMenu(IControl* caller) override;
+  void SetTouchLayout(int layout) override;   // -1 classic, 0 auto, 1 big, 2 small
+  int TouchLayout() const override;
+  void ResizeWindow(int w, int h) override;
+  void EffectButton(int index, bool press) override
+  { mRack.EffectButton(index, press); FlushPanelWrites(); RedrawPanel(); }
+  std::string StatusLine() const override;
+  bool ABLiveIsA() const override { return mABLive; }
+  bool EngineReady() const override { return mRack.GetStatus() == kernamp::RackEngine::kReady; }
+  bool FirmwareImported() const override;
+  int OpenModuleId() const override { return (int)mRack.OpenModule(); }
+  void InLevelDb(float& peakDb, bool& clip) const override;
+  void OutLevelDb(float& peakDb, bool& clip) const override;
+  void QueueKnobTurn(kernamp::RackKnob k, double delta) override;
+  void FlushQueuedKnobTurns() override;
+  void ToggleModuleBypass(kernamp::Module m, const char* padLabel) override;
+  void OpenSettings() override { OpenTouchSettings(); }
+
   // Project state: the parameters plus this instance's rig, so every instance in a project comes back with
   // its own rig (config.json only holds the rig the last instance loaded). Reads the older params-only
   // state too.
@@ -127,10 +164,10 @@ public:
   void OnHostIdentified() override;
 
   // ---- presets (0.1.9): the browser + the host bank ride the same state chunk ----
-  void TogglePresets();          // the "Presets" key: the browser over the panel
+  // (TogglePresets is declared in the TouchHost section above)
   void SavePreset(std::string& name);   // browser Save / host ModifyCurrentPreset path; returns the saved name
   bool LoadPresetFile(const std::string& path);   // a .kap file -> UnserializeState, exactly a project recall
-  void ToggleAB();               // the A/B key: swap the live state with the other slot's snapshot
+  // (ToggleAB is declared in the TouchHost section above)
   bool OnPresetScan();           // (re)build the host bank from the .kap folder; true when it changed
   std::string CurrentPresetName() const { return mPresetName; }
 
@@ -154,11 +191,10 @@ private:
   void OnLoadUiDataClicked();    // "Import kaos.bin...": unpack, DSP segments, factory rigs (update/); asks if no segments
   void OnChooseSegmentsClicked(); // "Segments...": the folder with the user's own DSP segment files
   void UpdateLiveButton();
-  void ToggleLiveMode();
+  // (ToggleLiveMode / ShowSizeMenu are declared in the TouchHost section above)
   void RequestRewarm();          // mRack.Configure(current config) + seed the mirrored host params
   // Window scale: "auto" = 1.3x shrunk to fit the screen, else the factor stored in the config (Size menu)
   float UiScale();
-  void ShowSizeMenu(IControl* caller);
 #if IPLUG_EDITOR
   void OnParentWindowResize(int width, int height) override;   // host size -> scale of the fixed layout
   bool ConstrainEditorResize(int& w, int& h) const override;   // keep 1400:440
@@ -170,7 +206,7 @@ private:
 #endif
   IPopupMenu mSizeMenu;
   void UpdateStatusText();
-  void ToggleRmLink();
+  // (ToggleRmLink is declared in the TouchHost section above)
   void UpdateRmLinkButton();
   void RedrawPanel();
 
@@ -209,6 +245,38 @@ private:
 
   kernamp::Config mConfig;
   bool mConfigLoadedOnce = false;
+
+  // ---- (0.2.0) the touch front end ----
+  // The layout state: which front end is attached (classic rack panel / touch chassis) and, in
+  // touch mode, which layout (0 auto, 1 Big, 2 Small). Switching re-runs the layout function
+  // (IGraphics::RemoveAllControls + LayoutUI), the way a window-open does; every control is
+  // rebuilt from the same tables, so nothing survives to be re-positioned by hand.
+  int mTouchLayout = -2;   // -2 = not yet read from the config; -1 classic; 0 auto; 1 big; 2 small
+  bool mTouchAttached = false;
+  // The design box of the attached front end: 1400 x kCanvasH classic, the touch reference's
+  // aspect otherwise. MakeGraphics / the size constraints / OnParentWindowResize all use these,
+  // so a front-end switch re-sizes the window to the new aspect.
+  int TouchDesignW() const;
+  int TouchDesignH() const;
+  // Auto mode's hysteresis: the width at which the layout last flipped (a window dragged across the
+  // 1150 px breakpoint must not flip on every pixel; it flips once, 40 px past the breakpoint).
+  float mTouchAutoWidth = 0.f;
+  void AttachTouchFrontEnd(IGraphics* g);   // the touch branch of the layout func; the classic
+                                            // branch stays inline in it (SetTouchLayout switches)
+  // the 40 Hz NRPN coalescing queue (guide 5.1): a knob turn per knob at most, flushed in OnIdle
+  // every 25 ms and on mouse-up; FlushPanelWrites() carries the turns into the engine.
+  double mKnobQueue[(int)kernamp::RackKnob::Count];
+  bool mKnobQueued[(int)kernamp::RackKnob::Count]{};
+  std::chrono::steady_clock::time_point mKnobQueueLast{};
+  // the touch meters: input / output dBFS peak + clip since the UI last read (audio -> atomic ->
+  // these on the UI thread; 0 dBFS = digital full scale, the ladder's top segment is the clip mark)
+  std::atomic<float> mInPeakDb{-120.f}, mOutPeakDb{-120.f};
+  std::atomic<bool> mInClip{false}, mOutClip{false};
+  double mInPeakLin = 0.0, mOutPeakLin = 0.0;   // audio thread: peak^2 accumulators
+  // the status window's text, kept for the touch telemetry strip (UpdateStatusText fills it)
+  std::string mStatusLine;
+  void OpenTouchSettings();                   // the touch gear: the overlay over everything
+  void CloseOverlaysForSettings();            // the rig manager / dsp info / presets hide first
 
   // Host SR <-> the fixed 44.1 kHz. A host at another rate goes through mHostRate (HostRate.h: polyphase windowed sinc,
   // streaming across blocks, ~2.3 ms); only a rate with no small integer ratio to 44.1 kHz falls back to the old
@@ -253,6 +321,9 @@ private:
   std::vector<sample> mTestBuf;                     // audio thread, sized in OnActivate
   sample* mTestIn[2] = {nullptr, nullptr};
   void AccumulateOutput(sample** outputs, int nOut, int nFrames);
+  // (0.2.0) the touch meters: input / output peak (dBFS) + clip, audio thread -> atomics -> the
+  // touch panel's ladders (TouchHost::InLevelDb / OutLevelDb read them on the UI thread)
+  void AccumulateMeters(const sample* in, const sample* out0, const sample* out1, int n);
   std::atomic<double> mOutSumSq{0.0};               // audio thread: output energy since the last dump
   std::atomic<long> mOutFrames{0};
   std::atomic<long> mNrpnSent{0};                   // NRPNs the ring delivered (all time)

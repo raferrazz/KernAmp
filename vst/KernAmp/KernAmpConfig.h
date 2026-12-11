@@ -31,6 +31,10 @@ struct Config {
     std::string fwDir;       // the folder kaos_unpack.py wrote from YOUR update file (holds X/):
                              // panel pages, parameter numbering, effect types and LED colours
     std::string uiScale = "auto";   // window size: "auto" (1.3x, shrunk to fit the screen) or a factor ("0.8")
+    std::string uiLayout = "classic";   // (0.2.0) front end: "classic" (the rack panel + bottom bar) or
+                                        // "touch" (the touchscreen layouts; the >= 1150 px window width
+                                        // picks Big vs Small, see KernAmp::ApplyLayout)
+    int uiTouchLayout = 0;              // (0.2.0) within "touch": 0 = auto (Big >= 1150 px), 1 = Big, 2 = Small
     // SYSTEM > pedal links (a device setting, all instances): 4 digits, WahPedal>Volume, WahPedal>Pitch, MorphPedal>Wah,
     // MorphPedal>Pitch (1 = on); empty = the firmware's defaults (0011). RackEngine::SetPedalLinks
     std::string pedalLinks;

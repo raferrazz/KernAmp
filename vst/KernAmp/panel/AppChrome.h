@@ -153,14 +153,18 @@ class AppSettingsView final : public iplug::igraphics::IControl
   // config.json there (firmware folders, rig, UI scale).
   AppSettingsView(const iplug::igraphics::IRECT& bounds, iplug::IPlugAPPHost* host,
                   std::function<void()> onStatusChange,
-                  std::function<void()> onResetPlugin = nullptr);
+                  std::function<void()> onResetPlugin = nullptr,
+                  std::function<void(int)> onFrontPanel = nullptr);   // (0.2.0) -1 classic / 0..2 touch
   // Any source (the offscreen render harness).
   AppSettingsView(const iplug::igraphics::IRECT& bounds, AppSettingsSource* source,
-                  std::function<void()> onStatusChange);
+                  std::function<void()> onStatusChange,
+                  std::function<void(int)> onFrontPanel = nullptr);
   ~AppSettingsView() override;
 
   void Open();    // re-reads the state and shows the page
   void Close();
+  // (0.2.0) the Front Panel row's selection: -1 classic, 0..2 touch (auto / big / small)
+  void SetFrontPanel(int layout) { mFrontPanel = layout; }
 
   void Draw(iplug::igraphics::IGraphics& g) override;
   void OnMouseDown(float x, float y, const iplug::igraphics::IMouseMod& mod) override;
@@ -193,6 +197,8 @@ class AppSettingsView final : public iplug::igraphics::IControl
   bool mOwnsSource = false;
   std::function<void()> mOnStatus;
   std::function<void()> mOnResetPlugin;   // (round 2) fired after a factory reset
+  std::function<void(int)> mOnFrontPanel;   // (0.2.0) the Front Panel row's choice
+  int mFrontPanel = -1;                     // (0.2.0) what the row shows: -1 classic, 0..2 touch
   std::string mResetNote;                // (round 2) what the reset did, shown under the keys
 
   AppSettingsSnapshot mSnap;

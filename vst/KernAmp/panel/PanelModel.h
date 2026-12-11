@@ -98,6 +98,11 @@ struct PanelState {
   double gain = 0;        // 0..1, Stack/Amp/Gain (drives the GAIN LED ring)
   std::array<bool, 3> sectionMuted{};   // STOMPS, STACK, EFFECTS sections bypassed
   bool rigLoaded = false;
+  // (0.2.0, the touch UI) The 4 bottom soft knobs' NRPNs of the current page (-1 = none), so the touch
+  // layouts can decide when the LCD slider bay is a set of bound parameters and when it must stay a plain
+  // screen. Rebuild() keeps this in step with the page (PanelModel::m_knobNrpn), including home / custom /
+  // profiling pages, where knobs may be unbound.
+  std::array<int, 4> softNrpn{-1, -1, -1, -1};
 };
 
 class PanelModel {
@@ -111,6 +116,14 @@ class PanelModel {
   void PressModule(Module m);               // open/close that module's page
   void PressExit() { m_open = Module::Count; m_page = 0; Rebuild(); }
   void PressOnOff();                        // toggle the open module's on/off parameter
+  // (0.2.0, the touch UI) The on/off switch NRPN of a module that has one (stomp slots, AMP, EQ, CAB,
+  // INPUT), -1 otherwise -- the same anchor PressOnOff() toggles for the open module, exposed per module
+  // so a touch pad can toggle a slot's bypass without opening it. Empty stomp slots have none: their
+  // [EnableParam] follows the Type parameter the slot does not carry yet.
+  int ModuleOnOffNrpn(Module m) const;
+  // (0.2.0, the touch UI) Toggle that module's on/off switch directly (without opening its page). False
+  // when the module has no switch (an empty stomp slot, OUTPUT, RIG, the SYSTEM / QUICK pages).
+  bool ToggleModuleOnOff(Module m);
   void PressPage(int dir);                  // -1 / +1
   void PressSoftButton(int i);              // toggle the parameter under soft button i (0..3)
   void TurnSoftKnob(int i, double delta);   // delta in full-scale units (1.0 = whole range)

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(KernAmp VERSION 0.1.9)
+project(KernAmp VERSION 0.2.0)
 
 # Honor CMAKE_MSVC_RUNTIME_LIBRARY for OUR targets (kempercore_z) so they match iPlug2's /MT
 # static runtime (iPlug2.cmake sets it). Without CMP0091 NEW the runtime falls back to the
@@ -112,6 +112,12 @@ iplug_add_plugin(${PROJECT_NAME}
     panel/DspInfoView.cpp
     panel/EffectButtonsView.cpp
     panel/RackPanel.h
+    # (0.2.0, the touch UI) the touchscreen front ends: one chassis control per layout (Big /
+    # Small), their LCD window + slider bay, and the settings overlay (the gear)
+    panel/TouchPanel.cpp
+    panel/TouchPanel.h
+    panel/TouchSettings.cpp
+    panel/TouchSettings.h
     KernAmp.h
     KernAmpConfig.cpp
     KernAmpConfig.h

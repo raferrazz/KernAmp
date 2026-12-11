@@ -327,6 +327,27 @@ void PanelModel::PressOnOff() {
   if (n >= 0) SetValue(n, Value(n) ? 0 : 1);
 }
 
+// (0.2.0, the touch UI) A pad's flick / double-tap toggles its module's bypass without opening the page.
+// The same anchor PressOnOff() uses, per module; empty stomp slots have no switch until an effect is
+// picked for them (their Type parameter is what selects it, and it does not exist yet).
+int PanelModel::ModuleOnOffNrpn(Module m) const {
+  if (!m_fw) return -1;
+  const int slot = StompSlot(m);
+  if (slot) return TypeOf(m) ? m_fw->nrpnFor(stompPath(slot, "[EnableParam]")) : -1;
+  if (m == Module::Amp) return m_fw->nrpnFor("Stack/Amp/[EnableParam]");
+  if (m == Module::Eq) return m_fw->nrpnFor("Stack/Tonestack/[EnableParam]");
+  if (m == Module::Cab) return m_fw->nrpnFor("Stack/Cabinet/[EnableParam]");
+  if (m == Module::Input) return m_fw->nrpnFor("Input/[EnableParam]");
+  return -1;
+}
+
+bool PanelModel::ToggleModuleOnOff(Module m) {
+  const int n = ModuleOnOffNrpn(m);
+  if (n < 0) return false;
+  SetValue(n, Value(n) ? 0 : 1);
+  return true;
+}
+
 void PanelModel::PressPage(int dir) {
   std::vector<const ViewItem*> k, b;
   int pages = 1;
@@ -524,6 +545,9 @@ void PanelModel::Rebuild() {
   L.popup = m_popup.open;
   L.popupLabel = m_popup.label;
   L.popupValue = m_popup.value;
+  // (0.2.0, the touch UI) what the 4 bottom soft knobs are bound to on this page (-1 = nothing): the
+  // touch layouts' slider bay shows only over bound parameters (never lists / tuner / dialogs)
+  s.softNrpn = m_knobNrpn;
   if (m_dialog.open) {
     L.dialog = true;
     L.dialogTitle = m_dialog.title;

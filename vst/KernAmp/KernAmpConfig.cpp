@@ -170,6 +170,10 @@ bool LoadConfig(Config& cfg)
     if (found && (v == "MK1" || v == "MK2")) cfg.model = v;
     v = FindStringField(json, "uiScale", found);
     if (found && !v.empty()) cfg.uiScale = v;
+    v = FindStringField(json, "uiLayout", found);
+    if (found && (v == "classic" || v == "touch")) cfg.uiLayout = v;
+    v = FindStringField(json, "uiTouchLayout", found);
+    if (found && v.size() == 1 && v[0] >= '0' && v[0] <= '2') cfg.uiTouchLayout = v[0] - '0';
     v = FindStringField(json, "pedalLinks", found);
     if (found) cfg.pedalLinks = v;
     return true;
@@ -191,6 +195,8 @@ bool SaveConfig(const Config& cfg)
       << "  \"fwDir\": \"" << JsonEscape(cfg.fwDir) << "\",\n"
       << "  \"model\": \"" << JsonEscape(cfg.model) << "\",\n"
       << "  \"uiScale\": \"" << JsonEscape(cfg.uiScale) << "\",\n"
+      << "  \"uiLayout\": \"" << JsonEscape(cfg.uiLayout) << "\",\n"
+      << "  \"uiTouchLayout\": \"" << cfg.uiTouchLayout << "\",\n"
       << "  \"pedalLinks\": \"" << JsonEscape(cfg.pedalLinks) << "\"\n"
       << "}\n";
     return f.good();

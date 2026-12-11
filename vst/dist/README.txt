@@ -74,12 +74,6 @@ The VST3 plug-in (for your DAW)
 
 The DLL is not code-signed.
 
-The CLAP plug-in (for hosts that load CLAP)
--------------------------------------------
-
-Copy KernAmp.clap to C:\Program Files\Common Files\CLAP\ (make the folder if it is missing), then
-restart your host or make it rescan. The file is not code-signed either.
-
 
 Good to know
 ------------
@@ -99,6 +93,50 @@ License
 KernAmp is free software under the GNU General Public License, version 3 or later (LICENSE.txt). The source
 code of this build is the commit named above. KernAmp is a fork of Zamphenom by Andre Zaiats and uses the
 dsp56300 emulator, iPlug2 and the Steinberg VST3 SDK. VST is a trademark of Steinberg Media Technologies GmbH.
+
+The touchscreen front end (new in 0.2.0)
+----------------------------------------
+
+KernAmp 0.2.0 adds a second front end made for touchscreens (but it works with the
+mouse too), next to the classic rack panel. You choose between them in the settings:
+
+- On the touch panel, the gear key at the top right opens its own settings overlay.
+  "Touchscreen Display" -> AUTO / BIG / SMALL picks the touch layout (AUTO switches
+  at a 1150 px window width, with hysteresis), "Classic front panel (rack)" goes back
+  to the rack panel. The same switch is in the classic panel's Size... menu
+  ("Front panel: ...") and in the standalone app's preferences page (Ctrl+,,
+  FRONT PANEL row). The choice is remembered (config.json), and the default stays
+  the classic panel.
+
+- Big layout (window 1150 px or wider): the full 3U panel with enlarged touch
+  targets -- a mode stack (TUNER / BROWSER / PERFORM / PROFILER) on the left,
+  the STOMPS / STACK / EFFECTS group panels with their module pads (A..REV),
+  the central LCD with the 4 soft buttons and 4 soft knobs, the tone and FX knobs
+  (NOISE GATE, GAIN, VOLUME, MASTER VOLUME, DELAY, REVERB) and the utilities on
+  both flanks of the LCD. Tapping a group header (STOMPS, STACK, EFFECTS) toggles
+  that whole section's bypass; the status line and the host keys moved into the
+  gear's settings overlay.
+
+- Small layout (below 1150 px, made for 7-8" panels): the mode stack and oversized
+  rig steppers (< PREV / NEXT >) on the left, full-width signal-chain strip on top
+  with IN / OUT dB-clip LED ladders, vertical touch-drag sliders drawn inside the
+  LCD's four parameter columns, tall flanking page bars, and a green TOOLS key that
+  slides a drawer with the utilities over the right half.
+
+Touch gestures (both layouts):
+
+- A module pad (A..REV): tap = open that module's parameters on the LCD;
+  double-tap or a vertical flick = toggle that module's on/off without changing
+  the LCD page (the pad's LED pulses).
+- A knob: drag up/down to turn (200 px = the full range); drag sideways while
+  holding = fine tuning (0.25x); double-tap = reset to the rig's value.
+- The LCD: tap the four top tabs (the soft buttons); drag a parameter column
+  vertically to scrub that value (the bar is the control); swipe left/right
+  across the LCD to page the soft knobs. The sliders only appear on real
+  parameter pages -- never over rig lists, the tuner or menus.
+- Everything sends the same events the physical panel keys and knobs send, at a
+  coalesced 40 Hz rate, so the DSP's queue is never flooded; the visual always
+  follows the finger instantly.
 
 Presets and the browser (new in 0.1.9)
 ---------------------------------------

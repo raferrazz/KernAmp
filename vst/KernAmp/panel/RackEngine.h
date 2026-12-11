@@ -213,6 +213,12 @@ class RackEngine {
   // Rack controls -> model. HandleKnob/HandleButton return false for controls the host owns (GAIN and
   // VOLUME are host parameters in the plugin), which the caller handles itself.
   bool HandleKnob(RackKnob k, double delta);
+  // (0.2.0, the touch UI) The page open on the LCD (Module::Count = the rig home page) and that
+  // module's on/off switch: the touch pads' focused glow / flick-bypass ride these (the touch
+  // layouts dispatch through the model's own per-module anchor, exactly PressOnOff's).
+  Module OpenModule() const { return m_panel.OpenModule(); }
+  bool ModuleOnOff(Module m) const { const int n = m_panel.ModuleOnOffNrpn(m); return n >= 0 && m_panel.Value(n, 0) != 0; }
+  bool ToggleModuleOnOff(Module m) { return m_panel.ToggleModuleOnOff(m); }
   // Double-click on a knob (2026-11-20, owner's request): its parameter back to the value of the loaded rig (as loaded or
   // last stored; an undoable edit), or for a device setting without one, the firmware's default. False for the knobs
   // the plug-in owns (GAIN, VOLUME: host parameters); TYPE / BROWSE have nothing to reset (true, nothing done).

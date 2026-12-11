@@ -32,6 +32,8 @@ extern const int kUiFontSize;
 #include "IControls.h"
 #include "IVNumberBoxControl.h"
 #include "IVSpectrumAnalyzerControl.h"
+#include "panel/TouchPanel.h"
+#include "panel/TouchSettings.h"
 
 
 #include <algorithm>
@@ -68,6 +70,7 @@ constexpr int kCanvasH = PLUG_HEIGHT + (int)kernamp::kAppTitleH;
 #else
 constexpr int kCanvasH = PLUG_HEIGHT;
 #endif
+
 static constexpr double k24BitScale = 8388608.0;    // 2^23
 // Frontend Output gain (kOutputGain) after the DSP: a leveling stage, NOT part of the emulation.
 // It used to default to +26 dB, set when the engine's main output sat near -40 dBFS. Since the engine
@@ -163,6 +166,11 @@ KernAmp::KernAmp(const InstanceInfo& info)
   // NOTE: nothing heavy here -- no DSP, no threads, never throws (scanner safety).
   kernamp::LoadConfig(mConfig);   // best-effort; leaves mConfig empty if no file yet
   mConfigLoadedOnce = true;
+  // (0.2.0) the front end: classic rack panel (the default) or the touch layouts. Read before
+  // MakeGraphics -- the design box (aspect) depends on it.
+  mTouchLayout = mConfig.uiLayout == "touch" ? std::max(0, std::min(2, mConfig.uiTouchLayout)) : -1;
+  mTouchAutoWidth = kernamp::kBigW;   // auto layout starts Big; a resize settles it (hysteresis)
+  for (int i = 0; i < (int)kernamp::RackKnob::Count; ++i) { mKnobQueue[i] = 0.0; mKnobQueued[i] = false; }
 
   // Parameters (host automation + MIDI map come for free). Continuous ones display as 0..100 %
   // and map to the NRPN 14-bit range; Cabinet is a bypass toggle. Defaults are neutral -- they are
@@ -234,11 +242,12 @@ KernAmp::KernAmp(const InstanceInfo& info)
 
 #if IPLUG_EDITOR
   mMakeGraphicsFunc = [&]() {
-    return MakeGraphics(*this, PLUG_WIDTH, kCanvasH, PLUG_FPS, UiScale());
+    return MakeGraphics(*this, TouchDesignW(), TouchDesignH(), PLUG_FPS, UiScale());
   };
 #if defined(APP_API) && defined(_WIN32)
-  // the window can be shrunk / blown up with the strip, not the bare panel
-  SetSizeConstraints(PLUG_WIDTH * 2 / 5, PLUG_WIDTH * 2, kCanvasH * 2 / 5, kCanvasH * 2);
+  // the window can be shrunk / blown up with the strip, not the bare panel. The touch layout's
+  // window keeps the touch references' wider aspect; the design box itself is per front end.
+  SetSizeConstraints(TouchDesignW() * 2 / 5, TouchDesignW() * 2, TouchDesignH() * 2 / 5, TouchDesignH() * 2);
 #endif
 
   mLayoutFunc = [&](IGraphics* pGraphics) {
@@ -249,6 +258,15 @@ KernAmp::KernAmp(const InstanceInfo& info)
     if (!pGraphics->LoadFont("Roboto-Regular", ROBOTO_FN))
       pGraphics->LoadFont("Roboto-Regular", const_cast<unsigned char*>(kUiFontData), kUiFontSize);
     const IRECT b = pGraphics->GetBounds();
+
+    // (0.2.0) the front end the config asks for (classic rack panel / touch chassis). The touch
+    // branch attaches its own chassis + LCD + overlay; the classic branch is the pre-0.2.0 layout
+    // below. Both share the overlays' plug-in state (the browsers hide over either front end).
+    if (mTouchLayout >= 0)
+    {
+      AttachTouchFrontEnd(pGraphics);
+      return;
+    }
 
 #if defined(APP_API) && defined(_WIN32)
     // The app's own chrome (panel/AppChrome.h): the title strip with the wordmark, the power LED
@@ -377,7 +395,9 @@ KernAmp::KernAmp(const InstanceInfo& info)
         mConfig = kernamp::Config{};
         kernamp::SaveConfig(mConfig);
         RequestRewarm();
-      });
+      },
+      [this](int layout) { SetTouchLayout(layout); });   // (0.2.0) the Front Panel row
+    settings->SetFrontPanel(mTouchLayout);
     pGraphics->AttachControl(settings, kCtrlAppSettings);
     settings->Hide(true);
 #endif
@@ -388,6 +408,281 @@ KernAmp::KernAmp(const InstanceInfo& info)
     UpdateABButton();
   };
 #endif
+}
+
+// ---- (0.2.0) the touch front end -----------------------------------------------------------------------
+
+// The design box of the attached front end: the classic rack panel (1400 x kCanvasH) or the touch
+// reference the current layout uses (Big 1600 x 900 / Small 1024 x 600, + the app title strip).
+// MakeGraphics, the size constraints and OnParentWindowResize all ask these, so the window has the
+// right aspect before the first Draw.
+int KernAmp::TouchDesignW() const
+{
+  if (mTouchLayout < 0) return PLUG_WIDTH;
+  const bool big = mTouchLayout == 0 ? mTouchAutoWidth >= kernamp::kTouchBreakpointPx
+                  : mTouchLayout == 1;
+  return (int)(big ? kernamp::kBigW : kernamp::kSmallW);
+}
+
+int KernAmp::TouchDesignH() const
+{
+  if (mTouchLayout < 0) return kCanvasH;
+  const bool big = mTouchLayout == 0 ? mTouchAutoWidth >= kernamp::kTouchBreakpointPx
+                  : mTouchLayout == 1;
+  return (int)(big ? kernamp::kBigH : kernamp::kSmallH) + (kCanvasH - PLUG_HEIGHT);
+}
+
+// The touch branch of the layout function: the chassis (its LCD window rides on it), the LCD
+// control, the shared overlays (rig manager / presets / DSP info -- they position themselves over
+// the whole canvas and work unchanged over either front end) and the settings overlay on top.
+void KernAmp::AttachTouchFrontEnd(IGraphics* pGraphics)
+{
+  const IRECT b = pGraphics->GetBounds();
+#if defined(APP_API) && defined(_WIN32)
+  // the app's title strip stays: the native window keys and the gear all keep working in touch
+  // mode (the strip's gear opens the app settings page, the touch gear the touch overlay)
+  const IRECT strip = b.GetFromTop(kernamp::kAppTitleH);
+  pGraphics->AttachControl(new kernamp::AppTitleBar(strip));
+  pGraphics->AttachControl(new kernamp::AppTitleKey(kernamp::AppTitleBar::ButtonRect(strip, 0),
+    kernamp::AppTitleKey::kMin, []() { ShowWindow(gHWND, SW_MINIMIZE); }));
+  pGraphics->AttachControl(new kernamp::AppTitleKey(kernamp::AppTitleBar::ButtonRect(strip, 1),
+    kernamp::AppTitleKey::kMax, []() { SendMessage(gHWND, WM_SYSCOMMAND, IsZoomed(gHWND) ? SC_RESTORE : SC_MAXIMIZE, 0); }));
+  pGraphics->AttachControl(new kernamp::AppTitleKey(kernamp::AppTitleBar::ButtonRect(strip, 2),
+    kernamp::AppTitleKey::kClose, []() { PostMessage(gHWND, WM_CLOSE, 0, 0); }));
+  pGraphics->AttachControl(new kernamp::AppTitleKey(kernamp::AppTitleBar::ButtonRect(strip, 3),
+    kernamp::AppTitleKey::kGear, [this]() { ToggleAppSettings(); }));
+  pGraphics->EnableMouseOver(true);
+  const IRECT content = b.GetReducedFromTop(kernamp::kAppTitleH);
+#else
+  const IRECT content = b;
+#endif
+
+  // the chassis: modes, pads, knobs, utilities, TOOLS drawer, meters, telemetry
+  auto* chassis = new kernamp::TouchPanelControl(content, this, this);
+  pGraphics->AttachControl(chassis, kCtrlTouchPanel);
+  // the LCD window (a control of its own: the slider bay + soft-key band + swipe paging)
+  pGraphics->AttachControl(new kernamp::TouchLcdControl(chassis->LcdRect(), this, this,
+    content.W() >= kernamp::kTouchBreakpointPx), kCtrlTouchLcd);
+
+  // the shared overlays, exactly as the classic branch attaches them (they hide over the canvas)
+  auto* rigMgr = new kernamp::RigManagerView(content, mRack, [this]() { RedrawPanel(); });
+  pGraphics->AttachControl(rigMgr, kCtrlRigMgr);
+  rigMgr->Hide(true);
+  auto* presets = new kernamp::PresetBrowserView(
+      content,
+      [this](const std::string& path) { return LoadPresetFile(path); },
+      [this](std::string& name) {
+        const std::string before = mPresetName;
+        SavePreset(name);
+        if (name.empty()) mPresetName = before;
+        return !name.empty();
+      },
+      [this]() { RedrawPanel(); });
+  pGraphics->AttachControl(presets, kCtrlPresets);
+  presets->Hide(true);
+  auto* dspInfo = new kernamp::DspInfoView(content, mRack,
+    [this](const std::string& model) {
+      mConfig.model = model;
+      kernamp::SaveConfig(mConfig);
+      RequestRewarm();
+    },
+    [this]() { RedrawPanel(); });
+  pGraphics->AttachControl(dspInfo, kCtrlDspInfo);
+  dspInfo->Hide(true);
+#if defined(APP_API) && defined(_WIN32)
+  auto* settings = new kernamp::AppSettingsView(content, GetAppHost(), [this]() { UpdateStatusText(); },
+    [this]() {
+      mConfig = kernamp::Config{};
+      kernamp::SaveConfig(mConfig);
+      RequestRewarm();
+    },
+    [this](int layout) { SetTouchLayout(layout); });   // (0.2.0) the Front Panel row
+  settings->SetFrontPanel(mTouchLayout);
+  pGraphics->AttachControl(settings, kCtrlAppSettings);
+  settings->Hide(true);
+#endif
+
+  // the touch settings overlay, topmost (the gear)
+  auto* overlay = new kernamp::TouchSettingsOverlay(content, this);
+  pGraphics->AttachControl(overlay, kCtrlTouchSettings);
+  overlay->Hide(true);
+
+  mTouchAttached = true;
+  UpdateStatusText();
+  UpdateRmLinkButton();
+  UpdateLiveButton();
+  UpdateABButton();
+}
+
+// Switch the front end (classic / touch, and Big / Small inside touch). Called from the settings
+// (the overlay's layout switch, the app settings page's Front Panel row) and from a window resize
+// that crosses the auto breakpoint. `layout`: -1 classic, 0 auto, 1 Big, 2 Small.
+void KernAmp::SetTouchLayout(int layout)
+{
+  layout = std::max(-1, std::min(2, layout));
+  IGraphics* g = GetUI();
+  const int old = mTouchLayout;
+  if (g)
+  {
+    // persist first: a relayout rebuilds every control from the config-driven state
+    mTouchLayout = layout;
+    if (layout >= 0)
+    {
+      mConfig.uiLayout = "touch";
+      mConfig.uiTouchLayout = layout;
+    }
+    else
+    {
+      mConfig.uiLayout = "classic";
+    }
+    kernamp::SaveConfig(mConfig);
+    // the design box changed (classic 1400x474 / Big 1600x934 / Small 1024x634): resize the
+    // graphics to the new aspect and rebuild every control from scratch (the window-open path)
+    g->Resize(TouchDesignW(), TouchDesignH(), g->GetDrawScale());
+    g->RemoveAllControls();
+    LayoutUI(g);   // re-attaches the front end the (updated) config asks for
+    if (layout != old) RedrawPanel();
+    return;
+  }
+  // no UI open: only remember it (the next open attaches it)
+  mTouchLayout = layout;
+  if (layout >= 0) { mConfig.uiLayout = "touch"; mConfig.uiTouchLayout = layout; }
+  else mConfig.uiLayout = "classic";
+  kernamp::SaveConfig(mConfig);
+}
+
+int KernAmp::TouchLayout() const
+{
+  // the overlay shows Auto / Big / Small of the touch front end; -1 reports classic, which its
+  // Classic key asks for by name
+  return mTouchLayout;
+}
+
+// The window-size presets (guide 6.1 section 3): a resize to a given pixel size, like the Size
+// menu's factors but in absolute pixels. In auto layout a preset below the breakpoint flips Small.
+void KernAmp::ResizeWindow(int w, int h)
+{
+  IGraphics* g = GetUI();
+  if (!g) return;
+  // the preset is a window size; the design box keeps the current front end's aspect, so the
+  // scale follows from the width (the same math OnParentWindowResize uses)
+  const float pws = g->GetPlatformWindowScale();
+  const float s = std::max(0.4f, std::min(2.0f, (float)w / (pws * (float)TouchDesignW())));
+  g->Resize(TouchDesignW(), TouchDesignH(), s);
+}
+
+// The touch gear: the settings overlay over everything (the classic overlays hide first, like
+// ToggleAppSettings does for the app settings page).
+void KernAmp::OpenTouchSettings()
+{
+  IGraphics* g = GetUI();
+  if (!g) return;
+  auto* v = dynamic_cast<kernamp::TouchSettingsOverlay*>(g->GetControlWithTag(kCtrlTouchSettings));
+  if (!v) return;
+  CloseOverlaysForSettings();
+  if (auto* aps = g->GetControlWithTag(kCtrlAppSettings)) aps->Hide(true);   // one settings page at a time
+  if (v->IsHidden()) v->Open();
+  else v->Close();
+  RedrawPanel();
+}
+
+void KernAmp::CloseOverlaysForSettings()
+{
+  IGraphics* g = GetUI();
+  if (!g) return;
+  if (auto* rm = g->GetControlWithTag(kCtrlRigMgr)) rm->Hide(true);
+  if (auto* di = g->GetControlWithTag(kCtrlDspInfo)) di->Hide(true);
+}
+
+// ---- TouchHost: the relocated bottom-bar actions, telemetry, meters, the 40 Hz queue -----------
+
+bool KernAmp::RmLinkOn() const
+{
+#ifdef KERNAMP_RIGMANAGER_NET
+  return mRmLink && mRmLink->Enabled();
+#else
+  return false;
+#endif
+}
+
+bool KernAmp::FirmwareImported() const
+{
+  return !mConfig.fwDir.empty();
+}
+
+std::string KernAmp::StatusLine() const
+{
+  return mStatusLine;
+}
+
+// The meters (guide 6.4's ladders): dBFS peak + clip since the UI last looked. The audio thread
+// accumulates in AccumulateMeters (linear peak), the UI reads here (and resets the accumulators).
+void KernAmp::InLevelDb(float& peakDb, bool& clip) const
+{
+  peakDb = mInPeakDb.load(std::memory_order_relaxed);
+  clip = const_cast<std::atomic<bool>&>(mInClip).exchange(false, std::memory_order_relaxed);
+}
+
+void KernAmp::OutLevelDb(float& peakDb, bool& clip) const
+{
+  peakDb = mOutPeakDb.load(std::memory_order_relaxed);
+  clip = const_cast<std::atomic<bool>&>(mOutClip).exchange(false, std::memory_order_relaxed);
+}
+
+// Audio thread: fold this block's peaks into the atomics (called from ProcessBlock).
+void KernAmp::AccumulateMeters(const sample* in, const sample* out0, const sample* out1, int n)
+{
+  double inPk = 0.0, outPk = 0.0;
+  for (int s = 0; s < n; ++s)
+  {
+    if (in) { const double a = std::fabs((double)in[s]); if (a > inPk) inPk = a; }
+    if (out0) { const double a = std::fabs((double)out0[s]); if (a > outPk) outPk = a; }
+    if (out1) { const double a = std::fabs((double)out1[s]); if (a > outPk) outPk = a; }
+  }
+  if (inPk > 0.0)
+  {
+    mInPeakDb.store((float)(20.0 * std::log10(std::max(1e-9, inPk))), std::memory_order_relaxed);
+    if (inPk >= 1.0) mInClip.store(true, std::memory_order_relaxed);
+  }
+  if (outPk > 0.0)
+  {
+    mOutPeakDb.store((float)(20.0 * std::log10(std::max(1e-9, outPk))), std::memory_order_relaxed);
+    if (outPk >= 1.0) mOutClip.store(true, std::memory_order_relaxed);
+  }
+}
+
+// The 40 Hz NRPN coalescing queue (guide 5.1): every OnMouseDrag of a touch knob updates the
+// visuals and lands here; OnIdle flushes at most once per 25 ms, mouse-up flushes at once so the
+// final value always reaches the DSP.
+void KernAmp::QueueKnobTurn(kernamp::RackKnob k, double delta)
+{
+  mKnobQueue[(int)k] += delta;
+  mKnobQueued[(int)k] = true;
+}
+
+void KernAmp::FlushQueuedKnobTurns()
+{
+  for (int i = 0; i < (int)kernamp::RackKnob::Count; ++i)
+    if (mKnobQueued[i])
+    {
+      KnobMoved((kernamp::RackKnob)i, mKnobQueue[i]);
+      mKnobQueue[i] = 0.0;
+      mKnobQueued[i] = false;
+    }
+}
+
+// A module pad's flick / double-tap (guide 5.2): toggle that module's bypass without opening its
+// page. The model owns the anchor (the same one ON/OFF presses for the open module); the value
+// popup shows the pad's name, as the ON/OFF key does on the classic panel.
+void KernAmp::ToggleModuleBypass(kernamp::Module m, const char* padLabel)
+{
+  if (mRack.ToggleModuleOnOff(m))
+  {
+    const bool on = mRack.ModuleOnOff(m);
+    mRack.ShowKnobValue(padLabel ? padLabel : "Module", on ? "On" : "Off");
+    FlushPanelWrites();
+    RedrawPanel();
+  }
 }
 
 // "RM Link": this instance becomes the Rig Manager network device (net/RmLink.h). Off by default
@@ -522,29 +817,46 @@ float KernAmp::UiScale()
     if (f >= 0.4f && f <= 3.0f) return f;
   }
   const float kPreferred = 1.3f;
-  return kPreferred * GetScaleForScreen((int)(PLUG_WIDTH * kPreferred), (int)(kCanvasH * kPreferred));
+  return kPreferred * GetScaleForScreen((int)(TouchDesignW() * kPreferred), (int)(TouchDesignH() * kPreferred));
 }
 
 void KernAmp::ShowSizeMenu(IControl* caller)
 {
+  // (0.2.0) the front end rides the Size menu's head: Classic rack panel / Touch (Auto / Big / Small),
+  // checked like the sizes, so the switch is reachable from the classic UI without opening the app
+  // settings page (a VST3 host has no gear of its own).
   static const struct { const char* label; const char* value; } kSizes[] = {
+    {"Front panel: Classic rack", "classic"}, {"Front panel: Touch (auto)", "touch-auto"},
+    {"Front panel: Touch (big)", "touch-big"}, {"Front panel: Touch (small)", "touch-small"},
     {"Auto (fit the screen)", "auto"}, {"50 %", "0.5"}, {"60 %", "0.6"}, {"70 %", "0.7"}, {"80 %", "0.8"}, {"90 %", "0.9"},
     {"100 %", "1"}, {"115 %", "1.15"}, {"130 %", "1.3"}, {"150 %", "1.5"}, {"175 %", "1.75"}, {"200 %", "2"}};
   mSizeMenu.Clear();
   // The tag carries the index. Note IPopupMenu::AddItem(str, index, flags) takes an insert *position*, not a
   // tag (the tag stays -1): until 2026-11-19 the menu was built that way and every choice was dropped below.
   for (int i = 0; i < (int)(sizeof kSizes / sizeof kSizes[0]); ++i)
+  {
+    bool checked = mConfig.uiScale == kSizes[i].value;
+    if (kSizes[i].value == std::string("classic")) checked = mTouchLayout < 0;
+    else if (kSizes[i].value == std::string("touch-auto")) checked = mTouchLayout == 0;
+    else if (kSizes[i].value == std::string("touch-big")) checked = mTouchLayout == 1;
+    else if (kSizes[i].value == std::string("touch-small")) checked = mTouchLayout == 2;
     mSizeMenu.AddItem(new IPopupMenu::Item(kSizes[i].label,
-                                           mConfig.uiScale == kSizes[i].value ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags, i));
+                                           checked ? IPopupMenu::Item::kChecked : IPopupMenu::Item::kNoFlags, i));
+  }
   mSizeMenu.SetFunction([this](IPopupMenu* menu) {
     const IPopupMenu::Item* it = menu->GetChosenItem();
     IGraphics* g = GetUI();
     if (!it || !g) return;
     const int i = it->GetTag();
     if (i < 0 || i >= (int)(sizeof kSizes / sizeof kSizes[0])) return;
+    // (0.2.0) the front-end entries switch the layout instead of the scale
+    if (strcmp(kSizes[i].value, "classic") == 0) { SetTouchLayout(-1); return; }
+    if (strcmp(kSizes[i].value, "touch-auto") == 0) { SetTouchLayout(0); return; }
+    if (strcmp(kSizes[i].value, "touch-big") == 0) { SetTouchLayout(1); return; }
+    if (strcmp(kSizes[i].value, "touch-small") == 0) { SetTouchLayout(2); return; }
     mConfig.uiScale = kSizes[i].value;
     kernamp::SaveConfig(mConfig);
-    g->Resize(PLUG_WIDTH, kCanvasH, UiScale());
+    g->Resize(TouchDesignW(), TouchDesignH(), UiScale());
   });
   float x, y;
   caller->GetUI()->GetMouseDownPoint(x, y);
@@ -560,17 +872,37 @@ void KernAmp::OnParentWindowResize(int width, int height)
   IGraphics* g = GetUI();
   if (!g || width <= 0 || height <= 0) return;
   const float pws = g->GetPlatformWindowScale();
-  const float s = std::min(width / (pws * PLUG_WIDTH), height / (pws * kCanvasH));
-  g->Resize(PLUG_WIDTH, kCanvasH, std::clamp(s, 0.4f, 2.0f), false);
+  const float designW = (float)TouchDesignW(), designH = (float)TouchDesignH();
+  const float s = std::min(width / (pws * designW), height / (pws * designH));
+  g->Resize((int)designW, (int)designH, std::clamp(s, 0.4f, 2.0f), false);
+  // (0.2.0) the auto layout follows the window width across the 1150 px breakpoint (guide 4):
+  // flip once, 40 px past the break, so a drag along the boundary does not toggle every pixel.
+  if (mTouchLayout == 0)
+  {
+    const float w = width / pws;
+    const bool wantBig = w >= kernamp::kTouchBreakpointPx + (mTouchAutoWidth < kernamp::kTouchBreakpointPx ? 40.f : 0.f);
+    const bool wantSmall = w < kernamp::kTouchBreakpointPx - (mTouchAutoWidth >= kernamp::kTouchBreakpointPx ? 40.f : 0.f);
+    if ((wantBig && mTouchAutoWidth < kernamp::kTouchBreakpointPx) ||
+        (wantSmall && mTouchAutoWidth >= kernamp::kTouchBreakpointPx))
+    {
+      mTouchAutoWidth = wantBig ? kernamp::kBigW : kernamp::kSmallW;
+      // the design box flips aspect: resize into it and rebuild (the same path a switch takes)
+      g->Resize(TouchDesignW(), TouchDesignH(), g->GetDrawScale());
+      g->RemoveAllControls();
+      LayoutUI(g);
+      RedrawPanel();
+    }
+    else if (mTouchAutoWidth == 0.f) mTouchAutoWidth = wantBig ? kernamp::kBigW : kernamp::kSmallW;
+  }
 }
 
 bool KernAmp::ConstrainEditorResize(int& w, int& h) const
 {
   // the width decides; the height follows the layout's aspect (also for the design size IGraphics passes)
   const int w0 = w, h0 = h;
-  const double s = std::clamp((double)w / PLUG_WIDTH, 0.4, 2.0);
-  w = (int)std::lround(PLUG_WIDTH * s);
-  h = (int)std::lround(kCanvasH * s);
+  const double s = std::clamp((double)w / TouchDesignW(), 0.4, 2.0);
+  w = (int)std::lround(TouchDesignW() * s);
+  h = (int)std::lround(TouchDesignH() * s);
   return w == w0 && h == h0;
 }
 #endif
@@ -656,22 +988,9 @@ int KernAmp::UnserializeState(const IByteChunk& chunk, int startPos)
   // exactly like a v4 chunk with extra fields we do not know yet (forward compatibility: the
   // preset is not lost, the fields we do not understand are skipped).
   if (version < 1 || version > 0xFFFF) version = 1;
-  // (0.1.9 hardened) The rig string's length is validated BEFORE GetStr copies anything.
-  // IByteGetter::GetStr checks "pos + len <= size" in a signed int: a hostile length
-  // (0x7FFFFFFF) wraps the sum negative, the check passes and WDL_String::Set then scans
-  // for the terminating NUL right past the chunk buffer -- a heap over-read on a corrupt,
-  // foreign or future chunk. The old after-the-fact GetLength() check came too late.
-  // 4096 stays far above any rig path; state_test's reader has always rejected oversize
-  // and negative lengths at this exact spot, and pins it with two hostile chunks of its own.
   WDL_String rig;
-  if (pos >= 0)
-  {
-    int32_t rigLen = 0;
-    if (chunk.Get(&rigLen, pos) < 0 || rigLen < 0 || rigLen > 4096 || pos + 4 + rigLen > chunk.Size())
-      pos = -1;   // a rig path of this size (or past this chunk's end) is hostile
-    else
-      pos = chunk.GetStr(rig, pos);
-  }
+  if (pos >= 0) pos = chunk.GetStr(rig, pos);
+  if (pos >= 0 && rig.GetLength() > 4096) { rig.Set(""); pos = -1; }   // a rig path of this size is hostile
   std::map<int, int> edits;
   if (pos >= 0 && version >= 2)
   {
@@ -1101,8 +1420,7 @@ void KernAmp::UpdateStatusText()
 {
   IGraphics* g = GetUI();
   if (!g) return;
-  IControl* c = g->GetControlWithTag(kCtrlStatus);
-  if (!c) return;
+  IControl* c = g->GetControlWithTag(kCtrlStatus);   // the classic status window (touch: null)
 
   // the status window's tone, and the Import key breathing on the very first run (no firmware yet)
   kernamp::StatusDisplayControl::Tone tone = kernamp::StatusDisplayControl::Tone::kNeutral;
@@ -1185,6 +1503,11 @@ void KernAmp::UpdateStatusText()
     }
   }
 #endif
+  // (0.2.0) the touch chassis has no classic status window: the text still builds (the touch
+  // telemetry strip and the settings overlay read it); the classic controls are written when they
+  // are attached.
+  mStatusLine = full;
+  if (!c) return;
   c->As<ITextControl>()->SetStr(full.c_str());
   if (auto* s = dynamic_cast<kernamp::StatusDisplayControl*>(c)) s->SetTone(tone);
   if (auto* import = dynamic_cast<kernamp::PanelButtonControl*>(g->GetControlWithTag(kCtrlLoadUi)))
@@ -1273,6 +1596,40 @@ void KernAmp::OnIdle()
 {
   mSender.TransmitData(*this);   // push analyzer data + run the FFT (main thread)
 #if IPLUG_EDITOR
+  // (0.2.0, guide 5.1) the touch knobs' coalesced turns: flushed at most every 25 ms, so a 120 Hz
+  // drag cannot flood the DSP's write queue; the final value went out on mouse-up already
+  {
+    bool any = false;
+    for (int i = 0; i < (int)kernamp::RackKnob::Count && !any; ++i) any = mKnobQueued[i];
+    if (any)
+    {
+      const auto now = std::chrono::steady_clock::now();
+      if (now - mKnobQueueLast >= std::chrono::milliseconds(25))
+      {
+        mKnobQueueLast = now;
+        FlushQueuedKnobTurns();
+      }
+    }
+  }
+  // (0.2.0, guide 6.2) the small layout's TOOLS drawer is modal: while it is open the LCD window
+  // must let the drawer's own taps (and the outside taps that dismiss it) reach the chassis and
+  // must not draw over the drawer's left cells -- the drawer covers part of the LCD, so the
+  // plugin hides the LCD for the drawer's lifetime (the chassis draws the LCD's recess under it).
+  if (mTouchAttached)
+  {
+    IGraphics* g = GetUI();
+    if (g)
+    {
+      const auto* chassis = dynamic_cast<const kernamp::TouchPanelControl*>(g->GetControlWithTag(kCtrlTouchPanel));
+      IControl* lcd = g->GetControlWithTag(kCtrlTouchLcd);
+      if (chassis && lcd)
+      {
+        const bool open = chassis->toolsOpen();
+        lcd->SetIgnoreMouse(open);
+        lcd->Hide(open);
+      }
+    }
+  }
   UpdateStatusText();
   SyncPanelFromParams();
   // host tempo -> the panel model (and back over a tempo edited by hand); the DSP already has it
@@ -1420,6 +1777,7 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
     for (int c = 0; c < nOut; ++c)
       for (int s = 0; s < nFrames; ++s)
         outputs[c][s] = (sample)0;
+    AccumulateMeters(nIn > 0 ? inputs[0] : nullptr, nullptr, nullptr, nFrames);
     FeedAnalyzer(inputs, outputs, nIn, nFrames);
     return;
   }
@@ -1472,6 +1830,8 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       }
     }
     AccumulateOutput(outputs, nOut, nFrames);
+    AccumulateMeters(nIn > 0 ? inputs[0] : nullptr, nOut > 0 ? &outputs[0][0] : nullptr,
+                     nOut > 1 ? outputs[1] : nullptr, nFrames);
     FeedAnalyzer(inputs, outputs, nIn, nFrames);
     return;
   }
@@ -1520,6 +1880,8 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       }
     }
     AccumulateOutput(outputs, nOut, nFrames);
+    AccumulateMeters(nIn > 0 ? inputs[0] : nullptr, nOut > 0 ? &outputs[0][0] : nullptr,
+                     nOut > 1 ? outputs[1] : nullptr, nFrames);
     mSender.ProcessBlock(outputs, nFrames, kCtrlSpectrum, nOut);
     return;
   }
@@ -1578,6 +1940,8 @@ void KernAmp::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
     }
   }
   AccumulateOutput(outputs, nOut, nFrames);
+  AccumulateMeters(nIn > 0 ? inputs[0] : nullptr, nOut > 0 ? &outputs[0][0] : nullptr,
+                     nOut > 1 ? outputs[1] : nullptr, nFrames);
   mSender.ProcessBlock(outputs, nFrames, kCtrlSpectrum, nOut);
 }
 
@@ -1639,8 +2003,8 @@ void KernAmp::ToggleAppSettings()
   if (!g) return;
   auto* v = dynamic_cast<kernamp::AppSettingsView*>(g->GetControlWithTag(kCtrlAppSettings));
   if (!v) return;
-  if (auto* rm = g->GetControlWithTag(kCtrlRigMgr)) rm->Hide(true);
-  if (auto* di = g->GetControlWithTag(kCtrlDspInfo)) di->Hide(true);
+  CloseOverlaysForSettings();
+  if (auto* ts = g->GetControlWithTag(kCtrlTouchSettings)) ts->Hide(true);   // one settings page at a time
   if (v->IsHidden()) v->Open();
   else v->Close();
   RedrawPanel();

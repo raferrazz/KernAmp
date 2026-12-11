@@ -7,6 +7,10 @@
 
 #include "PanelModel.h"
 
+// (0.2.0) only a declaration: RackControls stays free of the iPlug2 dependency (the plugin, RackEngine
+// and the headless tests share this file); TouchHost's size menu needs the control only as a pointer.
+namespace iplug { namespace igraphics { class IControl; } }
+
 namespace kernamp {
 
 enum class RackKnob : int {
@@ -34,6 +38,59 @@ class RackHost {
   virtual float ButtonLight(RackButton b) const = 0;
   virtual int Mode() const = 0;                            // 0 off,1 tuner,2 browser,3 perform,4 profiler
   virtual void SetMode(int mode) = 0;
+};
+
+// (0.2.0, the touch UI) What the touch layouts additionally need from the plugin, beyond RackHost:
+// the actions that live outside the rack panel itself (they are the bottom bar's / the settings
+// overlay's on the classic front end), the live telemetry the touch layouts draw inline, and the
+// touch-panel side of the 40 Hz NRPN throttle (KernAmp flushes the coalesced queue in OnIdle).
+// UI thread only. KernAmp implements this; the offscreen render harness supplies a demo source.
+class TouchHost {
+ public:
+  virtual ~TouchHost() = default;
+  // -- relocated bottom-bar actions (the gear overlay's sections / the TOOLS drawer) --
+  virtual void ImportKaosClicked() = 0;      // "Import kaos.bin..."
+  virtual void ChooseSegmentsClicked() = 0;  // "Segments..."
+  virtual void LoadRigClicked() = 0;         // "Load Rig (.kipr/.krig)..."
+  virtual void ToggleRigManager() = 0;        // the rig list over the panel
+  virtual void TogglePresets() = 0;           // the preset browser over the panel
+  virtual void ToggleDspInfo() = 0;           // the DSP info page over the panel
+  virtual void ToggleLiveMode() = 0;          // Live mode (2.9 / 4.4 ms)
+  virtual bool LiveModeOn() const = 0;
+  virtual void ToggleRmLink() = 0;            // Rig Manager network device on / off (this instance)
+  virtual bool RmLinkOn() const = 0;
+  virtual void ToggleAB() = 0;                // A/B compare: swap the live slot
+  virtual bool ABLiveIsA() const = 0;
+  virtual void ShowSizeMenu(iplug::igraphics::IControl* caller) = 0;   // the window-size menu at the caller
+  // -- the layout switch itself --
+  // layout: -1 = the classic rack panel + bottom bar; 0 = touch, auto (>= 1150 px -> Big);
+  // 1 = touch, Big; 2 = touch, Small. Persisted (config.json uiLayout + uiTouchLayout).
+  virtual void SetTouchLayout(int layout) = 0;
+  virtual int TouchLayout() const = 0;
+  // -- the window-size presets (guide 6.1 section 3): resize the editor window, as the Size menu --
+  virtual void ResizeWindow(int w, int h) = 0;
+  // -- the Remote's effect buttons (the classic bottom bar's I-IIII): press = true / false ----
+  virtual void EffectButton(int index, bool press) = 0;
+  // -- telemetry the touch chassis draws in its chrome / telemetry strip --
+  virtual std::string StatusLine() const = 0;     // the classic status window's text, live
+  virtual bool EngineReady() const = 0;
+  // the module whose page is open on the LCD (kernamp::Module id; Module::Count = the home page):
+  // the touch pads' steady "focused" glow
+  virtual int OpenModuleId() const = 0;
+  virtual bool FirmwareImported() const = 0;      // first run: the import key breathes
+  // -- meters (audio thread -> atomics -> these read the UI copy) --
+  virtual void InLevelDb(float& peak, bool& clip) const = 0;    // input, dBFS peak + clip since last read
+  virtual void OutLevelDb(float& peak, bool& clip) const = 0;   // output, same
+  // -- the 40 Hz NRPN coalescing (guide 5.1): the control updates visuals on every drag event, but
+  // these queue the outbound turn at most every 25 ms (the plugin's OnIdle flushes) and push the
+  // final value on mouse-up, so a 120 Hz touch drag cannot flood the DSP's write queue.
+  virtual void QueueKnobTurn(RackKnob k, double delta) = 0;
+  virtual void FlushQueuedKnobTurns() = 0;
+  // -- the module pads' flick / double-tap (guide 5.2): toggle a slot's bypass without opening it.
+  // `padLabel` is the pad's own name ("A", "AMP", ...) for the value popup.
+  virtual void ToggleModuleBypass(Module m, const char* padLabel) = 0;
+  // -- the gear (the touch chrome): the settings overlay, the touch counterpart of Ctrl+,
+  virtual void OpenSettings() = 0;
 };
 
 }  // namespace kernamp

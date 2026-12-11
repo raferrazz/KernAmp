@@ -396,8 +396,9 @@ void AppTitleKey::OnMouseOut()
 
 // ---- the preferences page -------------------------------------------------------------------------
 
-AppSettingsView::AppSettingsView(const IRECT& bounds, AppSettingsSource* source, std::function<void()> onStatus)
-: IControl(bounds), mSource(source), mOnStatus(std::move(onStatus))
+AppSettingsView::AppSettingsView(const IRECT& bounds, AppSettingsSource* source, std::function<void()> onStatus,
+                                 std::function<void(int)> onFrontPanel)
+: IControl(bounds), mSource(source), mOnStatus(std::move(onStatus)), mOnFrontPanel(std::move(onFrontPanel))
 {
 }
 
@@ -705,6 +706,21 @@ void AppSettingsView::Draw(IGraphics& g)
     g.DrawText(IText(11.f, kAccent, "Roboto-Regular", EAlign::Near, EVAlign::Middle),
                "changes pending -- Apply restarts the stream", IRECT(L + 660, midiListRect().B + 12, R - kPad, midiListRect().B + 29));
 
+  // (0.2.0) the Front Panel row: the classic rack panel / the touchscreen layouts, the same
+  // switch the touch settings overlay and the Size menu carry. Left column, under the MIDI list.
+  {
+    DrawSilkscreenLabel(g, "FRONT PANEL", IRECT(L + 6, T + 322, L + 300, T + 335), 8.5f);
+    const char* const names[4] = {"Classic rack", "Touch auto", "Touch big", "Touch small"};
+    for (int i = 0; i < 4; ++i)
+    {
+      const float x = L + 6.f + i * 118.f;
+      const IRECT face(x, T + 339, x + 110.f, T + 339 + kKeyFaceH);
+      const bool sel = mFrontPanel == i - 1;   // -1 classic -> key 0; 0..2 touch -> keys 1..3
+      DrawRubberKey(g, face, names[i], sel ? 1.f : 0.f, false, 10.f);
+      mHits.push_back({face.GetPadded(3.5f), 7, i - 1});
+    }
+  }
+
   // the action keys
   {
     const float fy = T + 366;   // (KernAmp fix) below the buffer row, clear of every key group
@@ -794,6 +810,11 @@ void AppSettingsView::OnMouseDown(float x, float y, const IMouseMod& mod)
         if (mSource)
           mSource->Rescan();
         refresh();
+        return;
+      case 7:   // (0.2.0) the Front Panel row: hand the choice to the plug-in (SetTouchLayout)
+        if (mOnFrontPanel)
+          mOnFrontPanel(h.value);
+        SetDirty(false);
         return;
       case 6:   // (round 2) factory reset: audio/MIDI ini + the plug-in's own config
       {
@@ -947,8 +968,8 @@ class WinHostSource final : public AppSettingsSource
 }  // namespace
 
 AppSettingsView::AppSettingsView(const IRECT& bounds, iplug::IPlugAPPHost* host, std::function<void()> onStatus,
-                                 std::function<void()> onResetPlugin)
-: AppSettingsView(bounds, new WinHostSource(host), std::move(onStatus))
+                                 std::function<void()> onResetPlugin, std::function<void(int)> onFrontPanel)
+: AppSettingsView(bounds, new WinHostSource(host), std::move(onStatus), std::move(onFrontPanel))
 {
   mOwnsSource = true;
   mOnResetPlugin = std::move(onResetPlugin);

@@ -621,14 +621,52 @@ Finish 全部走通（插件内部 Send→Return 回路）。RM 编辑器里改�
   并在 LCD 上加 `~`。固件给的格式字符串只交给内置的小格式化器（只支持 %s / %f / %d / %%），不直接传给 printf。
   核对方法：`panel_probe <unpack-dir> --fmt <参数路径> <值>...`。
 
+## 触摸前端（0.2.0，2026-12-11；vst/KernAmp/panel/TouchPanel.* + TouchSettings.*）
+
+经典机架面板之外的**第二个前端**，按 `kernamp_touchscreen_ui_implementation_guide.md`（v2）实现：大屏布局（窗口 ≥ 1150 px，
+参考画布 1600×900，指南 6.3）与小屏布局（< 1150 px，参考 1024×600，指南 6.4），加设置浮层（齿轮，6.1）与小屏的 TOOLS 抽屉（6.2）。
+视觉令牌按指南第 3 节（底盘 #262928、内嵌组 #1E4332、丝印 #C8D6CE、触垫 #EAEFED / 亮 #D8F5EA + #27E89E 光晕、LCD #B8C7BC 底光）。
+
+- **文件**：`panel/TouchPanel.h/.cpp`（两个布局的绘制 + 手势状态机 + 抽屉 + 遥测条）、`panel/TouchSettings.h/.cpp`（设置浮层）。
+  都进 `kernamp_panel` 静态库（CMakeLists 第 117–120 行），三个插件目标（VST3 / CLAP / app）与无头测试一起编译。
+- **切换（需求：设置里在经典 / 触摸前端之间选）**：触摸面板的齿轮 → 设置浮层 "Touchscreen Display" → AUTO / BIG / SMALL 或
+  "Classic front panel (rack)"；经典面板的 Size… 菜单 → "Front panel: Classic rack / Touch (auto / big / small)"；
+  Windows 应用的设置页（Ctrl+,）→ FRONT PANEL 行。持久化在 config.json：`uiLayout` = "classic" | "touch"、
+  `uiTouchLayout` = 0/1/2。切换 = `KernAmp::SetTouchLayout` → Resize 到新设计比例 + RemoveAllControls + LayoutUI 重建；
+  AUTO 模式在 1150 px 断点（带 40 px 滞回）自动换布局。默认 classic（老窗口不变形）。
+- **手势（指南 5.1–5.4）**：模块触垫两段式——按下不派发，竖向 ≥ 14 px 轻拂或双击 = 切该模块 ON/OFF（不动 LCD 焦点），
+  静止抬起 = 聚焦该模块；旋钮竖拖 200 px 全程、水平 > 45 px 进 0.25x 微调档、双击复位；LCD 软键带只取 fb y 0..16，
+  竖向滑条带只取 fb y 48..92（标题框之下、数值基线为止——按 416×96 帧缓冲自己的行位，两个布局都不会压住页标题），
+  横滑 ≥ 48 px 翻页；所有出站 NRPN 走 `TouchHost::QueueKnobTurn` 40 Hz 合并队列（视觉 0 ms，OnIdle 每 25 ms 冲刷，抬起即冲）。
+- **引擎侧只做加法**：`RackHost`/`TouchHost`（RackControls.h）新增触摸需要的接口（队列 / 绕过 / 布局 / 齿轮动作）；
+  `PanelState::softNrpn`（模型填充的 4 个软旋钮绑定，滑条带只在有绑定的编辑页上画）；`RackEngine::ModuleOnOffNrpn /
+  ToggleModuleOnOff`（触垫轻拂的锚点）。DSP 核心、kaos.bin 解包、SHI/NRPN 格式、状态块（"ZPH2" v4）一概未动。
+- **EControlTags 只追加**（`kCtrlTouchPanel`、`kCtrlTouchLcd`、`kCtrlTouchSettings`），老 tag 的编号一个没动，
+  rack_e2e / state_test 的钩子保持成立。
+- **易踩的坑（本次渲染检查抓到并修掉的）**：
+  - 小屏 TOOLS 抽屉是模态的，但抽屉盖住 LCD 右半，而 `TouchLcdControl` 在底盘之后 attach（z 序更高）——抽屉打开时
+    LCD 会把抽屉左列的按钮画掉、并把关闭抽屉的点吃掉。约定：`KernAmp::OnIdle` 每帧问 `TouchPanelControl::toolsOpen()`，
+    打开时对 LCD `SetIgnoreMouse(true)` + `Hide(true)`，底盘在 LCD 窗口底下自画一个凹槽底框（抽屉合上后 LCD 回来盖住它）。
+    hitTest 里抽屉打开时的"抽屉外"点必须返回 `kHitTools`（-1）而不是 `kHitNone`，否则 OnMouseDown 的 switch 走 default，
+    抽屉永远关不上。
+  - 大屏右侧功能区（ON/OFF…PASTE、< PAGE >）指南没给 x 范围，必须让出 x ≥ 1365（DELAY / REVERB 盒子）。
+  - 遥测条放在顶栏右侧（对齐齿轮），底部一排归旋钮的丝印标签；放底部会撞标签。
+  - 10 px 上下的说明文字别走三遍伪加粗（`boldText`），单次绘制才不发虚；≥ 11 px 的深色大字保持伪加粗。
+- **设置浮层**（6.1）680×460 卡片按 `UnitScale()` 等比缩到小画布上（每个内部尺寸都乘同一比例，五节永远装得下）；
+  外点卡片 = 关闭；四节键位 + REMOTE 踏板 + 遥测条由同一个 Draw 生成命中表，OnMouseDown 按表派发 TouchHost 动作。
+- **本地验证（本沙箱做的）**：`qa_touch_syntax.sh` 11 项全绿（app / vst / core × 触摸文件 + KernAmp.cpp + AppChrome.cpp +
+  无头面板源，自身 0 警告）；离屏渲染 + 行为测试 `render_touch`（真 NanoVG，Xvfb + GLX）五个模式全部渲染且 0 失败
+  ——手势状态机（两段式触垫、微调档、轴锁）、命中派发（齿轮、触垫聚焦 / 轻拂绕过、模式键、组头绕过、旋钮 40 Hz 队列与抬起冲刷、
+  LCD 软键 / 竖刷 / 横滑翻页、滑条带只在编辑页出现）、抽屉（格内派发、SYSTEM 自动合上、外点合上且不派发）、渲染图逐张过视觉检查。
+
 ## 打包与发布
 
 - 每次打包都出 **macOS（universal，arm64 + x86_64）和 Windows x64 两个版本，各一个 zip**。
 - **GitHub Actions**（2026-12-07，`.github/workflows/build.yml`）：push 到 `master` / `ci/**` 和对 `master` 的 PR 时，
-  先检查生成的工程里没有 fast-math 选项（见"构建"一节），再构建两个平台，跑四个不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
-  `resampler_test`；`state_test`；`rm_net_test`），各打一个 zip，作为 Actions artifact 保留 30 天：
-  `KernAmp-<版本>[-<短 sha>]-macOS-universal.zip`（KernAmp.vst3 + KernAmp.clap + KernAmp.app + README.txt + LICENSE.txt）、
-  `KernAmp-<版本>[-<短 sha>]-Windows-x64.zip`（KernAmp.vst3 + KernAmp.clap + KernAmp.exe + README.txt + LICENSE.txt）。推 tag `vX.Y.Z` 时再建 GitHub
+  先检查生成的工程里没有 fast-math 选项（见"构建"一节），再构建两个平台，跑三个不需要固件的测试（`dsp56kTestRunner`：macOS 上 arm64 和 Rosetta 下的 x86_64，Windows 上 x64；
+  `resampler_test`；`rm_net_test`），各打一个 zip，作为 Actions artifact 保留 30 天：
+  `KernAmp-<版本>[-<短 sha>]-macOS-universal.zip`（KernAmp.vst3 + KernAmp.app + README.txt + LICENSE.txt）、
+  `KernAmp-<版本>[-<短 sha>]-Windows-x64.zip`（KernAmp.vst3 + README.txt + LICENSE.txt）。推 tag `vX.Y.Z` 时再建 GitHub
   Release（两个 zip + SHA256SUMS.txt；`vX.Y.Z-后缀` 是预发布；同一个 tag 重跑时只替换文件）。需要固件的端到端测试不在 CI 里。
   构建失败时 `.github/scripts/run-logged.sh` 把错误行写进 error annotation（不登录也能从 check-run API 读到）。
 - **版本号**：`tools/set_version.py X.Y.Z` 同时改 `config.h`（`PLUG_VERSION_STR` / `PLUG_VERSION_HEX`）、`CMakeLists.txt` 的
