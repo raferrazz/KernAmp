@@ -69,8 +69,14 @@ class TouchHost {
   virtual int TouchLayout() const = 0;
   // -- the window-size presets (guide 6.1 section 3): resize the editor window, as the Size menu --
   virtual void ResizeWindow(int w, int h) = 0;
+  // (v3.1 section 4.2) the window-size preset currently applied (0 x 0 = none / a manual resize):
+  // the settings overlay lights the matching preset key
+  virtual void CurrentWindowSize(int& w, int& h) const = 0;
   // -- the Remote's effect buttons (the classic bottom bar's I-IIII): press = true / false ----
   virtual void EffectButton(int index, bool press) = 0;
+  // (v3.1 section 4.2) whether a Remote effect button's LED is on (its assignment is active) --
+  // the settings overlay's virtual footswitches take the emerald active highlight from it
+  virtual bool EffectButtonLit(int index) const = 0;
   // -- telemetry the touch chassis draws in its chrome / telemetry strip --
   virtual std::string StatusLine() const = 0;     // the classic status window's text, live
   virtual bool EngineReady() const = 0;

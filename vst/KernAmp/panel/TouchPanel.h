@@ -45,10 +45,28 @@ inline constexpr uint32_t kChassis = 0x262928;       // base + procedural fine g
 inline constexpr uint32_t kGroupFill = 0x1E4332;    // STOMPS / STACK / EFFECTS / TOOLS panels
 inline constexpr uint32_t kGroupBevel = 0x244F3B;   // subtle bevel of the inlaid panels
 inline constexpr uint32_t kSilk = 0xC8D6CE;          // silkscreen borders, labels, tick marks
-inline constexpr uint32_t kPadIdle = 0xEAEFED;       // tactile pads, idle
-inline constexpr uint32_t kPadInk = 0x181C1B;       // bold pad text
-inline constexpr uint32_t kPadLit = 0xD8F5EA;       // active pad inner glow
-inline constexpr uint32_t kHalo = 0x27E89E;         // active pad halo / lit collar LEDs
+// (v6 2.2) the three-tier neutral monochrome hierarchy -- the classic rack's industrial grey /
+// white hardware caps, zero green hue on any button face or border:
+//   Tier 1 inactive:      #26292B recessed slate, #2E3235 top bevel -> #202325 bottom, #C8CECC label
+//   Tier 2 engaged (ON):  #6E7372 brushed neutral grey, 1px #A8AEAC metallic rim, #FFFFFF label
+//   Tier 3 focused/latch: #ECEFED crisp backlit cool-white, 1.5px #FFFFFF border + soft white halo,
+//                         #141817 deep charcoal label
+// Kemper forest-green #1E4332 stays ONLY on inlaid chassis panels / bezels and the TOOLS +
+// Settings headers -- never on a button face or border.
+inline constexpr uint32_t kPadIdle = 0x26292B;       // tactile pads, idle (neutral recessed slate)
+inline constexpr uint32_t kPadIdleHi = 0x2E3235;     // the slate gradient's top end
+inline constexpr uint32_t kPadIdleLo = 0x202325;     // the slate gradient's bottom end
+inline constexpr uint32_t kPadBevel = 0x121414;      // the idle cap's recessed slot edge
+inline constexpr uint32_t kPadSlot = 0x121414;       // the recessed 1px slot around the cap
+inline constexpr uint32_t kPadInk = 0xB8C0BE;        // crisp neutral off-white pad text (v7 2.1.5)
+inline constexpr uint32_t kPadLit = 0xECEFED;       // focused: crisp backlit cool-white
+inline constexpr uint32_t kPadLitInk = 0x141817;    // focused: deep charcoal bold text
+inline constexpr uint32_t kPadOn = 0x7E8482;       // engaged (ON): brighter neutral grey (v7 2.1.5)
+inline constexpr uint32_t kPadOnHi = 0x868C8A;      // engaged cap gradient top
+inline constexpr uint32_t kPadOnLo = 0x747977;      // engaged cap gradient bottom
+inline constexpr uint32_t kPadOnBevel = 0xB8C0BE;  // engaged: the subtle top bevel (v7 2.1.5)
+inline constexpr uint32_t kPadOnRim = 0xA8AEAC;     // engaged: 1px crisp metallic rim
+inline constexpr uint32_t kHalo = 0x27E89E;         // lit collar LEDs / category LEDs (never a border)
 inline constexpr uint32_t kKnobLo = 0x7C8280;        // radial brushed silver, dark end
 inline constexpr uint32_t kKnobHi = 0xB4BAB8;       // radial brushed silver, light end
 inline constexpr uint32_t kLedOff = 0x18221E;        // collar LED, unlit
@@ -56,11 +74,36 @@ inline constexpr uint32_t kLcdBack = 0xB8C7BC;      // monochrome LCD backlight
 inline constexpr uint32_t kLcdInk = 0x1C241F;       // LCD "ink" (slider track outline / fill)
 inline constexpr uint32_t kLcdBezel = 0x141716;     // recessed bezel around the LCD
 inline constexpr uint32_t kLedDead = 0x3A403E;      // a module LED with no state
+// (v3.1 sections 2.1 / 2.4 / 3.3) the dark-slate tactile cap: the unlabeled soft keys, the big TAP
+// key and the RIG cross's direction pads -- the guide's #282C2E "dark-slate beveled tactile cap"
+inline constexpr uint32_t kCapSlate = 0x282C2E;
 }  // namespace touch
+
+// (v6 2.1) The knob's unified sweep math -- ONE frame shared by the pointer needle and the 13
+// LED dots so they can never disagree. In screen coordinates (+X right, +Y down):
+//   theta_deg(normVal) = 135 + 270 * normVal
+// which sweeps 7:30 o'clock (135deg, normVal 0) clockwise through 12:00 (270deg, 0.5) to
+// 4:30 (405deg == 45deg, 1.0) -- exactly the classic's -135..+135 dial in a wrap-free range.
+// The LED dots sit at theta_deg(i / 12) for i = 0..12 (i.e. 135 + i * 22.5), so dot 6 is
+// 12:00 top-dead-center. Illumination span:
+//   unipolar:  i = 0 .. litIdx,      litIdx = round(normVal * 12)  (the arc ends at the needle)
+//   bipolar:   i = min(6, litIdx) .. max(6, litIdx)  (0.0 lights only the 12:00 dot)
+inline float knobThetaDeg(double normVal) { return 135.f + 270.f * (float)normVal; }
+inline int knobLitIdx(double normVal) {
+  const double vv = std::max(0.0, std::min(1.0, normVal));
+  return (int)std::lround(vv * 12.0);
+}
+inline bool knobLedLit(int i, double normVal, bool bipolar) {
+  const int litIdx = knobLitIdx(normVal);
+  if (bipolar) return i >= std::min(6, litIdx) && i <= std::max(6, litIdx);
+  return i <= litIdx && normVal > 0.001;
+}
 
 // The touch LCD window: the same LcdRaster framebuffer as RackPanel's, at the touch layouts' own
 // placement and scale, plus the touch overlay (top soft buttons, vertical slider bay over bound
 // parameters, flanking page bars) and the axis-locked gesture handling of guide 5.3.
+// (v3.1 section 2.3) the slider bay is the SMALL layout's only: the big one has the 94 px rotary
+// soft knobs directly below the LCD, so its bay is suppressed outright.
 class TouchLcdControl final : public iplug::igraphics::IControl {
  public:
   // `big`: geometry family of the parent layout (the LCD's own box comes in `bounds` already scaled).
@@ -85,6 +128,8 @@ class TouchLcdControl final : public iplug::igraphics::IControl {
   // (harness) whether the slider bay is suppressed for the current screen: the offscreen render
   // harness asserts the guide's rule (never over lists / the tuner / dialogs / the home page)
   bool slidersHiddenForNonParameterScreenForTest() const { return !slidersActive(); }
+  // (harness, v3.1 section 2.3) the big layout never draws the bay at all
+  bool slidersSuppressedForBigLayoutForTest() const { return mBig; }
 
  private:
 
@@ -122,8 +167,13 @@ class TouchLcdControl final : public iplug::igraphics::IControl {
 // One tactile pad (the guide's "tactile pads"): mode keys, STORE, EXIT, the module pads. Idle it is
 // #EAEFED with #181C1B bold text; the active mode / focused module glows #D8F5EA with a #27E89E halo.
 // Drawing is shared with the group headers and the tools drawer (Draw functions below).
+// (v3.1 section 2.4) `slate = true` tunes the sheen depth of the shared hardware cap.
+// (v5 2.5) `silverLit = 1.f` renders a lit pad as the ENGAGED-module cap instead of the mint
+// fill: brighter brushed silver #8C9692, the #27E89E border glow, dark #141817 label -- the
+// three-state hierarchy Off #2A2E30 / On #8C9692 / Focused #DCF7EA on one recipe.
 void DrawTouchPad(iplug::igraphics::IGraphics& g, const iplug::igraphics::IRECT& r,
-                  const char* label, float lit, bool pressed, float radius, float textSize);
+                  const char* label, float lit, bool pressed, float radius, float textSize,
+                  bool slate = false, float silverLit = 0.f);
 
 // The module pad's dual-gesture state machine of guide 5.2, as a small reusable object: the module
 // pads of both layouts hold one. Deferred focus: OnMouseDown records and sends nothing; a vertical
@@ -191,6 +241,20 @@ class TouchPanelControl final : public iplug::igraphics::IControl {
   // this in OnIdle and makes the LCD window ignore mouse, so the taps that close the drawer (it
   // covers part of the LCD) fall through to this control instead of the LCD's
   bool toolsOpen() const { return mToolsOpen; }
+  // (v3.1 section 2.2) the drawer rides a layer control of its own (TouchDrawerLayer, attached on
+  // top of the LCD): the chassis keeps the drawer's state and hit-test, the layer draws the scrim +
+  // the card over the live panel and eats every tap. These are the layer's seam: the card's
+  // geometry and the dispatch of one of its 16 keys.
+  struct DrawerKey { iplug::igraphics::IRECT r; int row; int col; };
+  bool DrawerHitKey(float x, float y, int& row, int& col) const;   // canvas pixels -> grid cell
+  iplug::igraphics::IRECT DrawerCardRect() const;                  // the card, canvas pixels
+  // the dispatch of a drawer key (true when the drawer closes with it). Rows 0-2 fire their
+  // RackButton; row 3 steps Noise Gate / Rig Volume by +/-5% through QueueKnobTurn (v3.1 4.1).
+  bool DrawerKeyDispatch(int row, int col);
+  // (v4 4.3) the latched state a drawer tile shows: index 0 = ON/OFF (the rig running), 1 = LOCK
+  float DrawerKeyLatchedForDraw(int which) const;
+  // (v4 micro-fix 4) close the drawer programmatically (the layer's X key)
+  void CloseTools() { mToolsOpen = false; mToolsPressed = -1; }
 
  private:
   // -- layout tables (design units of the owning reference; see the .cpp) --
@@ -199,7 +263,7 @@ class TouchPanelControl final : public iplug::igraphics::IControl {
 
   // A hit, resolved in the active layout's design space (see the .cpp for the order). `kind` is the
   // HitKind of the .cpp: pad / knob / ladder / page bar / header / tools / chrome.
-  struct Hit { int kind = 0; int index = -1; int knob = 0; int button = 0; };
+  struct Hit { int kind = 0; int index = -1; int knob = 0; int button = 0; int dir = -1; };
   Hit hitTest(float x, float y) const;   // takes design units (X()/Y() already inverted)
 
   float S() const { return mRECT.W() / (mLayout == Layout::Big ? kBigW : kSmallW); }
@@ -216,8 +280,8 @@ class TouchPanelControl final : public iplug::igraphics::IControl {
   RackHost* mRack;
   TouchHost* mTouch;
   int mPressed = -1;             // hit-test index being pressed
-  int mHover = -1;
   int mPressedKind = 0;          // 1 pad, 2 knob, 3 meter ladder, 4 page bar
+  int mPressedDir = -1;          // (the RIG cross) which direction pad, 0 N .. 3 E
   // the drag targets
   int mDragKnob = -1;
   TouchKnobGestures mKnobGesture;
@@ -226,15 +290,39 @@ class TouchPanelControl final : public iplug::igraphics::IControl {
   std::array<float, 11> mPadLitDraw{};
   // flick bookkeeping
   float mWheelAccum = 0.f;
-  // TOOLS drawer (small layout only, guide 6.2)
+  // TOOLS drawer (small layout only, guide 6.2): the state stays here (the chassis keeps the TOOLS
+  // key and its own outside-tap dismissal), the card is drawn by the TouchDrawerLayer above
   bool mToolsOpen = false;
-  int mToolsPressed = -1;
+  int mToolsPressed = -1;        // row * 4 + col while a drawer key is pressed
   // meters: the peak-hold copy the host's atomics fed (IsDirty polls at the UI rate)
   float mInPeakDb = -120.f, mOutPeakDb = -120.f;
   bool mInClip = false, mOutClip = false;
   bool mGrainReady = false;
   void* mVg = nullptr;
   int mGrainImg = -1;
+};
+
+// (v3.1 section 2.2) The TOOLS drawer's modal layer: a full-canvas control the plugin attaches on
+// top of the LCD (after it, so above it in the z-order), which turns the drawer from "the chassis
+// hides the LCD and draws a dark recess" into the guide's model -- the panel and the live
+// kaos.bin framebuffer stay visible under a translucent scrim, the card slides over the right half,
+// and every tap on the layer either hits a drawer key or dismisses the drawer (guide 6.2: an
+// outside tap closes). The chassis keeps the drawer's state (mToolsOpen) and its hit-test, so the
+// layer is drawing + event routing only, and the harness can drive it exactly like the plugin.
+class TouchDrawerLayer final : public iplug::igraphics::IControl {
+ public:
+  // `bounds`: the whole canvas; `chassis` owns the drawer's state and geometry
+  TouchDrawerLayer(const iplug::igraphics::IRECT& bounds, TouchPanelControl* chassis);
+
+  void Draw(iplug::igraphics::IGraphics& g) override;
+  void OnMouseDown(float x, float y, const iplug::igraphics::IMouseMod& mod) override;
+  void OnMouseUp(float x, float y, const iplug::igraphics::IMouseMod& mod) override;
+  bool IsDirty() override;
+
+ private:
+  TouchPanelControl* mChassis;
+  int mPressed = -1;   // row * 4 + col while a key is pressed (-2 = outside, -3 = the X key)
+  iplug::igraphics::IRECT mXRect;   // (v4) the X close key's hit rect, canvas pixels
 };
 
 }  // namespace kernamp

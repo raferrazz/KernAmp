@@ -96,7 +96,10 @@ enum EControlTags
   // (0.2.0, the touch UI) -- appended, every earlier tag keeps its number (guide 2.2: rack_e2e)
   kCtrlTouchPanel,  // the touchscreen chassis (Big / Small layout)
   kCtrlTouchLcd,    // its LCD window (slider bay + soft-key band + swipe paging)
-  kCtrlTouchSettings // the touch layouts' settings overlay (the gear)
+  kCtrlTouchSettings, // the touch layouts' settings overlay (the gear)
+  // (v3.1 2.2) the TOOLS drawer's modal layer: the scrim + the card over the live panel/LCD,
+  // above the LCD in the z-order, below the settings overlay
+  kCtrlTouchDrawer
 };
 
 using namespace iplug;
@@ -140,8 +143,12 @@ public:
   void SetTouchLayout(int layout) override;   // -1 classic, 0 auto, 1 big, 2 small
   int TouchLayout() const override;
   void ResizeWindow(int w, int h) override;
+  // (v3.1 4.2) the window-size preset currently applied, for the settings overlay's active key
+  void CurrentWindowSize(int& w, int& h) const override;
   void EffectButton(int index, bool press) override
   { mRack.EffectButton(index, press); FlushPanelWrites(); RedrawPanel(); }
+  // (v3.1 4.2) a Remote effect button's LED state, for the settings overlay's active footswitch
+  bool EffectButtonLit(int index) const override;
   std::string StatusLine() const override;
   bool ABLiveIsA() const override { return mABLive; }
   bool EngineReady() const override { return mRack.GetStatus() == kernamp::RackEngine::kReady; }
@@ -253,6 +260,9 @@ private:
   // rebuilt from the same tables, so nothing survives to be re-positioned by hand.
   int mTouchLayout = -2;   // -2 = not yet read from the config; -1 classic; 0 auto; 1 big; 2 small
   bool mTouchAttached = false;
+  // (v3.1 4.2) the last window-size preset applied (the settings overlay's Size keys); 0 = none /
+  // the user dragged the window since. CurrentWindowSize compares the live window against it.
+  int mTouchSizeW = 0, mTouchSizeH = 0;
   // The design box of the attached front end: 1400 x kCanvasH classic, the touch reference's
   // aspect otherwise. MakeGraphics / the size constraints / OnParentWindowResize all use these,
   // so a front-end switch re-sizes the window to the new aspect.

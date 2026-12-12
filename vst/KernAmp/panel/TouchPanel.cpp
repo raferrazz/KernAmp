@@ -91,8 +91,17 @@ void boldText(IGraphics& g, const IText& t, const char* s, const IRECT& r, float
 // around a brushed silver face, a bright bevel rim, the shallow dish, and the value mark groove in
 // the cap. The flutes rotate with the value like the classic's; the touch collar of domed LEDs
 // rides just outside the cap (the guide's 13-segment ring, drawn by the caller).
-void knobCap(NVGcontext* vg, float cx, float cy, float r, float s, double v01, bool valued) {
-  const float posDeg = (float)(-135.0 + 270.0 * std::max(0.0, std::min(1.0, v01)));
+// (v4 section 2.2) The knob, redrawn to the guide's exact concentric geometry. One center (cx, cy)
+// for everything: the dark skirt, the LED collar track, the brushed cap and the pointer. Radii as
+// strict ratios of the outer control radius R -- R_led = 0.86R leaves the 0.13R dark moat between
+// the 0.66R silver cap and the LED dots, and the cap shadow is drawn into that moat so the
+// perceived center of the ring never shifts. `ring = false` (TYPE / BROWSE) drops the collar and
+// renders the classic's plain dark-bezel stepping encoder with its printed tick scale instead.
+void led(NVGcontext* vg, float cx, float cy, float r, bool on, uint32_t rgb, float k);   // below (default k = 1)
+void knobCap(NVGcontext* vg, float cx, float cy, float R, float s, double v01, bool valued, bool ring = true) {
+  // (v6 2.1) the flutes spin with the value in the same unified frame as the LED dots:
+  // 0 at 7:30 (135deg) through 12:00 (270deg) to 4:30 (405deg), wrapping free
+  const float posDeg = knobThetaDeg(std::max(0.0, std::min(1.0, v01))) - 360.f;
   const float spin = posDeg * kPi / 180.f;   // the flutes turn with the value, as the classic's
   auto flutes = [&](float rad, float rot) {
     nvgBeginPath(vg);
@@ -103,30 +112,79 @@ void knobCap(NVGcontext* vg, float cx, float cy, float r, float s, double v01, b
     }
     nvgClosePath(vg);
   };
-  shadow(vg, cx - r * 1.12f, cy - r * 1.12f, 2.24f * r, 2.24f * r, r * 1.12f, 4 * s, 2.5f * s, 0.75f);
-  // the dark mounting plate the cap and its collar LEDs sit in (the classic skirt, sized to the
-  // collar ring: the LEDs read as mounted in a bezel, not floating on the chassis)
-  nvgBeginPath(vg); nvgCircle(vg, cx, cy, r * 1.12f + 3.8f * s);
-  nvgFillPaint(vg, nvgRadialGradient(vg, cx, cy - r * 0.2f, r * 0.95f, r * 1.12f + 3.8f * s, nvgRGBf(0.02f, 0.02f, 0.02f), nvgRGBf(0.07f, 0.07f, 0.075f)));
+  const float rCap = R * 0.66f;   // the brushed silver top
+  // 1. the outer dark skirt / LED housing edge (R_outer = 1.00 * R), concentric, NO shadow:
+  //    (v4 2.2 point 1) the outer ring casts nothing, so its circle reads perfectly centered
+  nvgBeginPath(vg); nvgCircle(vg, cx, cy, R);
+  nvgFillPaint(vg, nvgRadialGradient(vg, cx, cy, R * 0.80f, R, nvgRGBAf(0.020f, 0.020f, 0.020f, 1.f), nvgRGBAf(0.055f, 0.055f, 0.06f, 1.f)));
   nvgFill(vg);
-  flutes(r + 0.8f * s, spin);
-  nvgFillColor(vg, nvgRGBAf(0, 0, 0, 0.8f)); nvgFill(vg);
-  flutes(r, spin);
-  nvgFillPaint(vg, nvgLinearGradient(vg, cx - r * 0.7f, cy - r * 0.8f, cx + r * 0.6f, cy + r * 0.9f, nvgRGBf(0.80f, 0.81f, 0.82f), nvgRGBf(0.46f, 0.47f, 0.49f)));
-  nvgFill(vg);
-  // a shallow dish: the face darkens towards the middle, the bevel brightens the edge
-  flutes(r, spin);
-  nvgFillPaint(vg, nvgRadialGradient(vg, cx, cy, r * 0.3f, r * 0.95f, nvgRGBAf(0, 0, 0, 0.14f), nvgRGBAf(1, 1, 1, 0.08f)));
-  nvgFill(vg);
-  flutes(r - 0.9f * s, spin);
-  nvgStrokePaint(vg, nvgLinearGradient(vg, cx, cy - r, cx, cy + r, nvgRGBAf(1, 1, 1, 0.95f), nvgRGBAf(1, 1, 1, 0.75f)));
-  nvgStrokeWidth(vg, 1.8f * s); nvgStroke(vg);
-  if (valued) {   // the position mark: a dark groove from near the centre to the rim (the classic's)
-    const float a = posDeg * kPi / 180.f;
+  nvgBeginPath(vg); nvgCircle(vg, cx, cy, R - 0.5f);
+  nvgStrokeColor(vg, nvgRGBAf(0, 0, 0, 0.8f)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+  if (ring) {
+    // 2. the LED collar track: the guide's clean dark circular moat (#141615) the dots sit in,
+    //    an annulus from the cap bevel out past the LED centerline (0.73R .. 0.97R)
     nvgBeginPath(vg);
-    nvgMoveTo(vg, cx + r * 0.30f * std::sin(a), cy - r * 0.30f * std::cos(a));
-    nvgLineTo(vg, cx + r * 0.86f * std::sin(a), cy - r * 0.86f * std::cos(a));
-    nvgStrokeColor(vg, nvgRGBAf(0.08f, 0.08f, 0.09f, 0.9f)); nvgStrokeWidth(vg, std::max(1.5f, 0.09f * r)); nvgLineCap(vg, NVG_ROUND); nvgStroke(vg);
+    nvgCircle(vg, cx, cy, R * 0.97f);
+    nvgCircle(vg, cx, cy, R * 0.73f);
+    nvgPathWinding(vg, NVG_HOLE);
+    nvgFillColor(vg, nvgRGBAf(0x14 / 255.f, 0x16 / 255.f, 0x15 / 255.f, 1.f));
+    nvgFill(vg);
+  }
+  // 3. the cap's own shadow, small and drawn only under the cap (v4 2.2 point 1): it lives in the
+  //    moat and the skirt, never offset past the outer ring's edge
+  shadow(vg, cx - rCap, cy - rCap * 0.92f, 2.f * rCap, 1.92f * rCap, rCap * 0.55f, 3.5f * s, 2.f * s, 0.55f);
+  // 4. the brushed aluminum cap with its ten flutes, the dish and the bright bevel
+  flutes(rCap + 0.6f * s, spin);
+  nvgFillColor(vg, nvgRGBAf(0, 0, 0, 0.8f)); nvgFill(vg);
+  flutes(rCap, spin);
+  nvgFillPaint(vg, nvgLinearGradient(vg, cx - rCap * 0.7f, cy - rCap * 0.8f, cx + rCap * 0.6f, cy + rCap * 0.9f, nvgRGBf(0.80f, 0.81f, 0.82f), nvgRGBf(0.46f, 0.47f, 0.49f)));
+  nvgFill(vg);
+  flutes(rCap, spin);
+  nvgFillPaint(vg, nvgRadialGradient(vg, cx, cy, rCap * 0.3f, rCap * 0.95f, nvgRGBAf(0, 0, 0, 0.14f), nvgRGBAf(1, 1, 1, 0.08f)));
+  nvgFill(vg);
+  flutes(rCap - 0.7f * s, spin);
+  nvgStrokePaint(vg, nvgLinearGradient(vg, cx, cy - rCap, cx, cy + rCap, nvgRGBAf(1, 1, 1, 0.95f), nvgRGBAf(1, 1, 1, 0.75f)));
+  nvgStrokeWidth(vg, 1.6f * s); nvgStroke(vg);
+  if (valued) {   // the position mark: a dark groove from near the centre to the cap's rim, at
+    // the unified sweep angle theta = 135deg + normVal * 270deg (v6 2.1) -- the exact angle the
+    // LED dots sit at, so the arc always terminates precisely at the needle
+    const float a = knobThetaDeg(std::max(0.0, std::min(1.0, v01))) * kPi / 180.f;
+    nvgBeginPath(vg);
+    nvgMoveTo(vg, cx + rCap * 0.30f * std::cos(a), cy + rCap * 0.30f * std::sin(a));
+    nvgLineTo(vg, cx + rCap * 0.86f * std::cos(a), cy + rCap * 0.86f * std::sin(a));
+    nvgStrokeColor(vg, nvgRGBAf(0.08f, 0.08f, 0.09f, 0.9f)); nvgStrokeWidth(vg, std::max(1.5f, 0.09f * rCap)); nvgLineCap(vg, NVG_ROUND); nvgStroke(vg);
+  }
+}
+
+// (v6 2.1) The LED collar's sweep, unified with the pointer needle's exact frame: 13 dots at
+// theta_i = 135° + i * 22.5° (screen coords, +Y down) -- index 0 at 7:30 o'clock, index 6 at
+// 12:00 top-dead-center, index 12 at 4:30. Unipolar knobs light 0..round(normVal*12) so the
+// arc starts at 7:30 and terminates precisely at the needle; bipolar knobs light from the 12:00
+// center index outward (0.0 lights only the single top dot), the classic's center-detent read.
+// The dot positions and the illumination span both come from the shared helpers in TouchPanel.h,
+// so the ring can never drift from the pointer again.
+void collarRing(NVGcontext* vg, float cx, float cy, float R, double normVal, bool bipolar) {
+  const float rLed = R * 0.86f;                    // the LED centerline
+  const float rDot = std::max(2.2f, 0.062f * R);   // the dot radius
+  const double vv = std::max(0.0, std::min(1.0, normVal));
+  for (int i = 0; i < 13; ++i) {
+    const float th = knobThetaDeg(i / 12.0) * kPi / 180.f;
+    const float dx = cx + rLed * std::cos(th), dy = cy + rLed * std::sin(th);
+    const bool on = knobLedLit(i, vv, bipolar);
+    // unlit: the dark-emerald lens bead #182A22 with its 1px #0D1210 rim; lit: the emerald core
+    // with the 6px soft bloom (guide 2.1 point 2), both strictly inside R_outer
+    if (!on) {
+      nvgBeginPath(vg); nvgCircle(vg, dx, dy, rDot);
+      nvgFillPaint(vg, nvgRadialGradient(vg, dx - rDot * 0.2f, dy - rDot * 0.25f, 0, rDot * 1.05f,
+               nvgRGBAf(0x18 / 255.f, 0x2A / 255.f, 0x22 / 255.f, 1.f), nvgRGBAf(0x0D / 255.f, 0x12 / 255.f, 0x10 / 255.f, 1.f)));
+      nvgFill(vg);
+      nvgBeginPath(vg); nvgCircle(vg, dx, dy, rDot - 0.4f);
+      nvgStrokeColor(vg, nvgRGBAf(0x0D / 255.f, 0x12 / 255.f, 0x10 / 255.f, 0.9f)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+      nvgBeginPath(vg); nvgEllipse(vg, dx - rDot * 0.25f, dy - rDot * 0.3f, rDot * 0.28f, rDot * 0.17f);
+      nvgFillColor(vg, nvgRGBAf(1, 1, 1, 0.20f)); nvgFill(vg);
+    } else {
+      led(vg, dx, dy, rDot, true, touch::kHalo, 1.f);
+    }
   }
 }
 
@@ -265,16 +323,22 @@ const char* kChromeTitle = "KERNAMP  //  DSP56720 PROFILER ENGINE";
 
 // ---- shared pad drawing ---------------------------------------------------------------------------
 
-void DrawTouchPad(IGraphics& g, const IRECT& r, const char* label, float lit, bool pressed, float radius, float textSize) {
+void DrawTouchPad(IGraphics& g, const IRECT& r, const char* label, float lit, bool pressed, float radius, float textSize,
+                  bool slate, float silverLit) {
   NVGcontext* vg = (NVGcontext*)g.GetDrawContext();
   if (!vg) return;
   const float x = r.L, y = r.T + (pressed ? 1.2f : 0.f), w = r.W(), h = r.H();
   // The classic key recipe (RackPanel::DrawButton): a black socket well a few units larger than the
-  // key, its rim catching a little light, and a translucent rubber key in it. Idle the face is milky
-  // (guide 3's #EAEFED), lit it takes the mint glow (#D8F5EA -> near-white) with the #27E89E halo.
+  // key, its rim catching a little light, and a translucent rubber key in it. Idle the face is the
+  // (v4 3.1) dark-slate hardware cap; lit it takes the mint glow (#DCF7EA -> near-white) with the
+  // #27E89E halo. (v3.1) `slate` tunes the sheen depth; both cap families share the hardware look.
+  // (v5 2.5) `silverLit`: the ENGAGED-module variant -- instead of the mint fill, a lit pad takes
+  // the brighter brushed-silver/slate cap #8C9692 with the #27E89E border glow and a dark #141817
+  // label, so On reads distinctly from both Off (#2A2E30) and the LCD-focused #DCF7EA pad.
   const float m = std::max(2.5f, std::min(std::min(w, h) * 0.07f, 4.f));
   const float rs = radius + m * 0.6f;
-  fillRR(vg, x - m, y - m, w + 2 * m, h + 2 * m, rs, rgba(0x040404));
+  // (v4 3.1) the Classic's recessed slot: a 1px #121414 border around the cap
+  fillRR(vg, x - m, y - m, w + 2 * m, h + 2 * m, rs, rgba(touch::kPadSlot));
   // the socket's own depth: its upper wall shades the gap and the key's top (the panel's light
   // comes from above, so a recessed key sits half in shadow), and its rim catches a little light
   fillRR(vg, x - m, y - m, w + 2 * m, h + 2 * m, rs, nvgBoxGradient(vg, x - m, y - m, w + 2 * m, (h + 2 * m) * 0.6f, rs * 0.7f,
@@ -282,37 +346,70 @@ void DrawTouchPad(IGraphics& g, const IRECT& r, const char* label, float lit, bo
   nvgBeginPath(vg); nvgRoundedRect(vg, x - m + 0.5f, y - m + 0.5f, w + 2 * m - 1, h + 2 * m - 1, rs);
   nvgStrokePaint(vg, nvgLinearGradient(vg, 0, y - m, 0, y + h + m, nvgRGBAf(1, 1, 1, 0.10f), nvgRGBAf(1, 1, 1, 0.20f)));
   nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
-  if (!pressed) shadow(vg, x, y, w, h, radius, 4.f, 2.5f, 0.55f);
-  if (lit > 0) {   // backlight: the halo ring (guide 3) + the spill into the socket gap
+  if (!pressed) shadow(vg, x, y, w, h, radius, 3.5f, 2.f, 0.45f);
+  auto darken = [&](NVGcolor c) { return pressed ? nvgLerpRGBA(c, nvgRGBf(0, 0, 0), 0.14f) : c; };
+  if (lit > 0 && silverLit <= 0.f) {
+    // (v6 2.2) TIER 3 -- the focused / selected / latched cap: the crisp backlit cool-white
+    // #ECEFED fill with its 1.5px pure-white border and a soft neutral-white outer glow
+    // rgba(235,242,239,0.30) -- no green anywhere on the face or the rim
     nvgBeginPath(vg); nvgRoundedRect(vg, x - m - 1.5f, y - m - 1.5f, w + 2 * m + 3.f, h + 2 * m + 3.f, rs + 1.5f);
-    nvgStrokeColor(vg, rgba(touch::kHalo, 0.30f + 0.45f * lit)); nvgStrokeWidth(vg, 1.8f); nvgStroke(vg);
+    nvgFillPaint(vg, nvgBoxGradient(vg, x - m - 2.f, y - m - 2.f, w + 2 * m + 4.f, h + 2 * m + 4.f, rs + 2.f, 5.f,
+             nvgRGBAf(235.f / 255.f, 242.f / 255.f, 239.f / 255.f, 0.55f * lit), nvgRGBAf(235.f / 255.f, 242.f / 255.f, 239.f / 255.f, 0)));
+    nvgFill(vg);
+    nvgBeginPath(vg); nvgRoundedRect(vg, x - m - 0.75f, y - m - 0.75f, w + 2 * m + 1.5f, h + 2 * m + 1.5f, rs + 0.75f);
+    nvgStrokeColor(vg, nvgRGBAf(1, 1, 1, 0.85f * lit)); nvgStrokeWidth(vg, 1.5f); nvgStroke(vg);
     nvgBeginPath(vg); nvgRoundedRect(vg, x - m + 1.f, y - m + 1.f, w + 2 * m - 2.f, h + 2 * m - 2.f, rs);
-    nvgFillPaint(vg, nvgBoxGradient(vg, x, y, w, h, radius, 4.f, nvgRGBAf(1, 1, 0.96f, 0.30f * lit), nvgRGBAf(1, 1, 0.96f, 0)));
+    nvgFillPaint(vg, nvgBoxGradient(vg, x, y, w, h, radius, 4.f, nvgRGBAf(1, 1, 1, 0.30f * lit), nvgRGBAf(1, 1, 1, 0)));
     nvgFill(vg);
   }
-  auto mixc = [](uint32_t a, uint32_t c, float t) { return nvgLerpRGBA(rgba(a), rgba(c), t); };
-  auto darken = [&](NVGcolor c) { return pressed ? nvgLerpRGBA(c, nvgRGBf(0, 0, 0), 0.14f) : c; };
-  // the face: milky rubber when dark, mint-white when the light behind it is on
-  const NVGcolor top = darken(nvgLerpRGBA(rgba(touch::kPadIdle), mixc(touch::kPadLit, 0xFFFFFF, 0.35f), lit));
-  const NVGcolor bot = darken(nvgLerpRGBA(nvgLerpRGBA(rgba(touch::kPadIdle), nvgRGBf(0, 0, 0), 0.10f), mixc(touch::kPadLit, 0xFFFFFF, 0.20f), lit));
+  // the cap face: (v6 2.2) the three-tier neutral monochrome hierarchy. Tier 1 idle: the
+  // recessed neutral slate #2E3235 -> #202325 with its 1px recessed slot. Tier 2 (silverLit,
+  // the engaged module): the brushed neutral grey #767B7A -> #646967 -- zero green hue. Tier 3
+  // (lit): the crisp backlit cool-white #ECEFED.
+  const NVGcolor litTop = silverLit > 0.f ? rgba(touch::kPadOnHi) : rgba(touch::kPadLit);
+  const NVGcolor litBot = silverLit > 0.f ? rgba(touch::kPadOnLo)
+                                          : nvgLerpRGBA(rgba(touch::kPadLit), nvgRGBf(0, 0, 0), 0.18f);
+  const NVGcolor top = darken(nvgLerpRGBA(rgba(touch::kPadIdleHi), litTop, 0.88f * lit));
+  const NVGcolor bot = darken(nvgLerpRGBA(rgba(touch::kPadIdleLo), litBot, 0.88f * lit));
   fillRR(vg, x, y, w, h, radius, nvgLinearGradient(vg, 0, y, 0, y + h, top, bot));
-  // the rubber's rounded sides: darker towards the edge, most at the bottom
+  if (lit > 0.02f && silverLit > 0.f) {   // (v7 2.1.5) TIER 2: the engaged module's 1px #A8AEAC rim
+    nvgBeginPath(vg); nvgRoundedRect(vg, x + 0.5f, y + 0.5f, w - 1, h - 1, radius);
+    nvgStrokeColor(vg, rgba(touch::kPadOnRim, 0.95f * lit)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+    // and its subtle #B8C0BE top bevel -- the machined edge catching the panel's light
+    nvgBeginPath(vg); nvgRoundedRect(vg, x + 0.75f, y + 0.75f, w - 1.5f, h - 1.5f, radius * 0.9f);
+    nvgStrokePaint(vg, nvgLinearGradient(vg, 0, y, 0, y + h * 0.45f, rgba(touch::kPadOnBevel, 0.75f * lit), rgba(touch::kPadOnBevel, 0)));
+    nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+  } else if (lit > 0.02f) {   // (v6 2.2) TIER 3: the focused cap's 1.5px pure-white border
+    nvgBeginPath(vg); nvgRoundedRect(vg, x + 0.5f, y + 0.5f, w - 1, h - 1, radius);
+    nvgStrokeColor(vg, nvgRGBAf(1, 1, 1, 0.85f * lit)); nvgStrokeWidth(vg, 1.5f); nvgStroke(vg);
+  } else {   // the idle cap's recessed slot edge (Tier 1: no bevel print, the slot shades it)
+    nvgBeginPath(vg); nvgRoundedRect(vg, x + 0.75f, y + 0.75f, w - 1.5f, h - 1.5f, radius * 0.9f);
+    nvgStrokePaint(vg, nvgLinearGradient(vg, 0, y, 0, y + h * 0.45f, rgba(touch::kPadBevel, 0.9f), rgba(touch::kPadBevel, 0.f)));
+    nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+  }
+  // the cap's rounded sides: darker towards the edge, most at the bottom
   fillRR(vg, x, y, w, h, radius, nvgBoxGradient(vg, x + w * 0.045f, y + h * 0.035f, w * 0.91f, h * 0.90f, radius * 0.7f, 3.f,
-           nvgRGBAf(0, 0, 0, 0), nvgRGBAf(0.05f, 0.06f, 0.06f, 0.22f + 0.2f * (1 - lit))));
-  // the top-face sheen: a wash of light over the upper third (the rubber's soft gloss), then the
-  // glossy line along the top edge
+           nvgRGBAf(0, 0, 0, 0), nvgRGBAf(0.03f, 0.04f, 0.04f, 0.34f - 0.22f * lit)));
+  // the top-face sheen: a faint gloss over the upper third, then the line along the top edge
   fillRR(vg, x, y, w, h * 0.34f, radius, nvgLinearGradient(vg, 0, y, 0, y + h * 0.34f,
-           nvgRGBAf(1, 1, 1, 0.16f + 0.14f * lit), nvgRGBAf(1, 1, 1, 0)));
-  fillRR(vg, x + w * 0.05f, y + h * 0.03f, w * 0.9f, std::max(1.2f, h * 0.05f), h * 0.025f, nvgRGBAf(1, 1, 1, 0.34f + 0.3f * lit));
+           nvgRGBAf(1, 1, 1, (slate ? 0.06f : 0.10f) + 0.10f * lit), nvgRGBAf(1, 1, 1, 0)));
+  fillRR(vg, x + w * 0.05f, y + h * 0.03f, w * 0.9f, std::max(1.2f, h * 0.05f), h * 0.025f,
+         nvgRGBAf(1, 1, 1, (slate ? 0.12f : 0.18f) + 0.16f * lit));
   // the socket's floor catching light at the key's lower edge: the far wall of a recessed socket
   // is the brightest part of the gap
   fillRR(vg, x + w * 0.08f, y + h - std::max(1.f, h * 0.045f), w * 0.84f, std::max(1.f, h * 0.045f), h * 0.02f,
-         nvgRGBAf(1, 1, 1, 0.14f + 0.1f * lit));
+         nvgRGBAf(1, 1, 1, 0.08f + 0.1f * lit));
   nvgBeginPath(vg); nvgRoundedRect(vg, x + 0.5f, y + 0.5f, w - 1, h - 1, radius);
   nvgStrokeColor(vg, nvgRGBAf(0, 0, 0, 0.6f)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
-  if (label)
-    boldText(g, IText(textSize, IColor(255, 24, 28, 27), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
+  if (label) {   // (v6 2.2) the labels: Tier 1 #C8CECC neutral off-white; Tier 2 pure white
+    // #FFFFFF bold; Tier 3 deep charcoal #141817 bold on the backlit cap
+    const bool on = lit > 0.5f;
+    const bool engaged = on && silverLit > 0.f;
+    const IColor ink = engaged ? IColor(255, 255, 255, 255)
+                               : (on ? IColor(255, 20, 24, 23) : IColor(255, 200, 206, 204));
+    boldText(g, IText(textSize, ink, "Roboto-Regular", EAlign::Center, EVAlign::Middle),
              label, IRECT(x, y, x + w, y + h), textSize * 0.03f);
+  }
 }
 
 // ---- the gesture machines -------------------------------------------------------------------------
@@ -506,22 +603,29 @@ void TouchLcdControl::Draw(IGraphics& g) {
   nvgFillPaint(vg, nvgBoxGradient(vg, x + w * 0.08f, y + h * 0.06f, w * 0.84f, h * 0.88f, 8.f, 40.f, nvgRGBAf(0, 0, 0, 0), nvgRGBAf(0, 0, 0, 0.08f)));
   nvgFill(vg);
 
-  // the vertical slider bay (guide 5.3 point 1): over bound parameters only. Track 24 x 76 design
-  // px, #1C241F 1.5px outline, bottom-up fill at 35% opacity so the page text stays legible.
-  if (slidersActive()) {
+  // the vertical slider bay (v4 4.2 point 1): the SMALL layout's own -- the big one has its rotary
+  // soft knobs directly below the LCD and draws no bay. Each bound column renders as the guide's
+  // clean borderless translucent sage-green bottom-up fill, rgba(30,67,50,0.16) across the whole
+  // column, with a narrow 4 px vertical level bar tucked along the column's far-left edge (2 px
+  // from the divider). No horizontal cross-lines anywhere: the kaos.bin parameter name and its
+  // numeric readout stay 100% crisp and uncrossed.
+  if (!mBig && slidersActive()) {
     for (int col = 0; col < 4; ++col) {
       if (mRack->Panel().softNrpn[(size_t)col] < 0) continue;
       const Track t = track(col);
-      const float tw = 24.f, th = t.bottom - t.top;
-      const float tx = t.cx - tw / 2;
-      fillRR(vg, tx, t.top, tw, th, 3.f, rgba(touch::kLcdInk, 0.16f));
-      strokeRR(vg, tx, t.top, tw, th, 3.f, rgba(touch::kLcdInk, 0.85f), 1.5f);
+      // (v6 3.6) each column overlay spans its kaos.bin parameter column with symmetric 6 px
+      // horizontal margins inside the column's own bounds
+      const float colW = mRECT.W() / 4.f;
+      const float tw = colW - 12.f, th = t.bottom - t.top;
+      const float tx = mRECT.L + colW * col + 6.f;
       const float level = std::clamp(sliderLevel(col), 0.f, 1.f);
+      // the bottom-up fill: translucent sage-green over the lower `level` of the column
       if (level > 0.003f)
-        fillRR(vg, tx + 1.5f, t.bottom - th * level, tw - 3.f, th * level, 2.f, rgba(touch::kLcdInk, 0.35f));
-      // the grip: a small bar at the fill's top edge (kept light: at high levels it rides over the
-      // framebuffer's own value row at the column bottom, which must stay readable through it)
-      fillRR(vg, tx + 1.5f, t.bottom - th * level - 1.4f, tw - 3.f, 3.f, 1.5f, rgba(touch::kLcdInk, 0.45f));
+        fillRR(vg, tx, t.bottom - th * level, tw, th * level, 0.f, nvgRGBAf(30.f / 255.f, 67.f / 255.f, 50.f / 255.f, 0.16f));
+      // the 4 px vertical level bar along the column's far-left edge, 6 px off the divider
+      fillRR(vg, tx, t.top, 4.f, th, 2.f, rgba(touch::kLcdInk, 0.16f));
+      if (level > 0.003f)   // its filled span, bottom-up
+        fillRR(vg, tx, t.bottom - th * level, 4.f, th * level, 2.f, rgba(0x1E4332, 0.85f));
     }
   }
   // glass reflection, as the classic panel's
@@ -546,18 +650,20 @@ void TouchLcdControl::OnMouseDown(float x, float y, const IMouseMod& mod) {
     }
   mDownPos[0] = (int)x; mDownPos[1] = (int)y;
   mAxis = Axis::None;
-  mScrubCol = slidersActive() ? columnAt(x) : -1;
+  // (v3.1 2.3) the bay is the small layout's only: a big-layout LCD press never starts a scrub
+  mScrubCol = !mBig && slidersActive() ? columnAt(x) : -1;
   mScrubVisual = -1.0;
   if (mScrubCol >= 0) mScrubStart = sliderLevel(mScrubCol);
 }
 
 void TouchLcdControl::OnMouseDrag(float x, float y, float dX, float dY, const IMouseMod& mod) {
-  if (mScrubCol < 0) return;
   const float dx = x - (float)mDownPos[0], dy = y - (float)mDownPos[1];
   if (mAxis == Axis::None) {
     if (std::max(std::fabs(dx), std::fabs(dy)) < 12.f) return;   // the 12 px deadzone
-    mAxis = std::fabs(dy) >= std::fabs(dx) && slidersActive() && mScrubCol >= 0 ? Axis::VerticalScrub
-                                                                               : Axis::HorizontalSwipe;
+    // (v3.1 2.3) a vertical scrub needs a bound column (the big layout has none -- its bay is
+    // off), but a horizontal swipe pages on every layout
+    mAxis = std::fabs(dy) >= std::fabs(dx) && mScrubCol >= 0 ? Axis::VerticalScrub
+                                                             : Axis::HorizontalSwipe;
   }
   if (mAxis == Axis::VerticalScrub) {
     const Track t = track(mScrubCol);
@@ -591,8 +697,9 @@ void TouchLcdControl::OnMouseUp(float x, float y, const IMouseMod& mod) {
 }
 
 void TouchLcdControl::OnMouseDblClick(float x, float y, const IMouseMod& mod) {
-  // a double-tap on a slider column resets that soft knob to the rig's value (like the knobs)
-  const int col = columnAt(x);
+  // a double-tap on a slider column resets that soft knob to the rig's value (like the knobs);
+  // the big layout has no bay (v3.1 2.3), so there is nothing to reset there
+  const int col = !mBig ? columnAt(x) : -1;
   if (col >= 0 && slidersActive() && track(col).bottom >= y && y >= track(col).top)
     mRack->KnobReset(softKnob(col));
 }
@@ -615,9 +722,10 @@ struct LayoutKnob { RackKnob id; float cx, cy, d; const char* label; };
 // -- Big Touchscreen geometry (guide 6.3; 1600 x 900, scaled by width / 1600) -----------------------
 namespace big {
 
-// top chrome (y 0..42): the wordmark + the gear key (44 x 44 at x 1365..1415 in the guide; the
-// settings overlay attaches its own full-canvas control, so this is only the hit zone to open it)
-constexpr float kGearX = 1365.f, kGearY = 0.f, kGearW = 50.f, kGearH = 42.f;
+// top chrome (y 0..42): the wordmark + the gear key. (v3.1 section 3.4) a 44 x 44 touch target with a
+// 24 x 24 icon and a 16 px right margin from the window edge (x 1540..1584); the settings overlay
+// attaches its own full-canvas control, so this is only the hit zone to open it
+constexpr float kGearX = 1540.f, kGearY = 0.f, kGearW = 44.f, kGearH = 42.f;
 
 // left mode stack (x 36..148, 112 x 68 keys)
 const Rect kModes[4] = {{36, 120, 148, 188}, {36, 210, 148, 278}, {36, 300, 148, 368}, {36, 390, 148, 458}};
@@ -637,25 +745,31 @@ const Rect kPadsBig[11] = {{284.5f, 185, 360.5f, 265}, {369.5f, 185, 445.5f, 265
                            {959.5f, 185, 1035.5f, 265}, {1044.5f, 185, 1120.5f, 265}, {1129.5f, 185, 1205.5f, 265}, {1214.5f, 185, 1290.5f, 265}};
 constexpr float kLedY = 158.f;
 
-// INPUT / NOISE GATE / OUTPUT / MASTER (guide 6.3's left and right flanks)
-const Rect kInputBtn = {68, 545, 134, 615}, kInputMeter = {68, 625, 134, 695};
-const Rect kOutputBtn = {1335, 145, 1400, 215}, kOutputMeter = {1335, 225, 1400, 295};
+// INPUT / NOISE GATE / OUTPUT / MASTER (guide 6.3's left and right flanks). (v6 3.3) both
+// ladders sit 4 px lower than the button row so the IN / OUT header text gets a full 14 px
+// line-height box with symmetric 4 px padding above and below, never clipped against the
+// housing's rim or the INPUT / OUTPUT button above.
+const Rect kInputBtn = {68, 545, 134, 615}, kInputMeter = {68, 629, 134, 695};
+const Rect kOutputBtn = {1335, 145, 1400, 215}, kOutputMeter = {1335, 229, 1400, 295};
 
 const LayoutKnob kKnobs[] = {
-    {RackKnob::NoiseGate, 102, 805, 94, "NOISE GATE"},
-    {RackKnob::MasterVolume, 1500, 225, 104, "MASTER VOLUME"},
-    {RackKnob::Type, 460, 455, 74, "TYPE"},
-    {RackKnob::Browse, 1105, 455, 74, "BROWSE"},
-    {RackKnob::Gain, 355, 805, 94, "GAIN"},
-    {RackKnob::Volume, 1225, 805, 94, "VOLUME"},
-    {RackKnob::DelayFeedback, 1420, 435, 68, "FEEDBACK"},
-    {RackKnob::DelayMix, 1520, 435, 68, "MIX"},
-    {RackKnob::ReverbTime, 1420, 605, 68, "TIME"},
-    {RackKnob::ReverbMix, 1520, 605, 68, "MIX"},
-    {RackKnob::Soft1, 595, 805, 94, ""},
-    {RackKnob::Soft2, 725, 805, 94, ""},
-    {RackKnob::Soft3, 855, 805, 94, ""},
-    {RackKnob::Soft4, 985, 805, 94, ""},
+    {RackKnob::NoiseGate, 102, 805, 88, "NOISE GATE"},
+    {RackKnob::MasterVolume, 1500, 225, 98, "MASTER VOLUME"},
+    {RackKnob::Type, 460, 455, 70, "TYPE"},
+    {RackKnob::Browse, 1105, 455, 70, "BROWSE"},
+    {RackKnob::Gain, 355, 805, 88, "GAIN"},
+    {RackKnob::Volume, 1225, 805, 88, "VOLUME"},
+    // (v6 2.3) the right-flank FX knobs: 68 px outer (R_outer = 34), 124 px apart at
+    // cx 1408 / 1532, cy 425 / 595 on the 1600 x 900 grid -- concentric with the 42 px
+    // figure-eight collar rings (a uniform 8 px green ring all the way around each knob)
+    {RackKnob::DelayFeedback, 1408, 425, 68, "FEEDBACK"},
+    {RackKnob::DelayMix, 1532, 425, 68, "MIX"},
+    {RackKnob::ReverbTime, 1408, 595, 68, "TIME"},
+    {RackKnob::ReverbMix, 1532, 595, 68, "MIX"},
+    {RackKnob::Soft1, 595, 805, 88, ""},
+    {RackKnob::Soft2, 725, 805, 88, ""},
+    {RackKnob::Soft3, 855, 805, 88, ""},
+    {RackKnob::Soft4, 985, 805, 88, ""},
 };
 constexpr int kNumKnobs = (int)(sizeof kKnobs / sizeof kKnobs[0]);
 
@@ -664,30 +778,39 @@ const Rect kLcd = {525, 535, 1055, 708};
 const Rect kSoftKeys[4] = {{558, 432, 632, 478}, {688, 432, 762, 478}, {818, 432, 892, 478}, {948, 432, 1022, 478}};
 const Rect kExit = {1195, 432, 1265, 478};
 
-// left utilities: SYSTEM, RIG, QUICK, STORE (y 555..602), UNDO, REDO (y 625..672)
-const Rect kUtilsL[6] = {{255, 555, 340, 602}, {350, 555, 435, 602}, {445, 555, 520, 602},
-                         {255, 625, 340, 672}, {350, 625, 435, 672}, {445, 625, 520, 672}};
+// left utilities: SYSTEM, RIG, QUICK, STORE, UNDO, REDO. (v6 3.4) both utility wings share the
+// EXACT same top and bottom Y (y 545..676), flush against the LCD bezel (y 535..708).
+const Rect kUtilsL[6] = {{255, 556, 340, 604}, {350, 556, 435, 604}, {445, 556, 520, 604},
+                         {255, 616, 340, 664}, {350, 616, 435, 664}, {445, 616, 520, 664}};
 const char* const kUtilsLName[6] = {"SYSTEM", "RIG", "QUICK", "UNDO", "REDO", "STORE"};
-// right utilities: ON/OFF, LOCK, COPY, PASTE (y 555..602), < PAGE > (y 625..672). The guide
-// gives these no x-range; they must stay clear of the right FX boxes (x >= 1365), so they sit
-// between the LCD (ends 1055) and the DELAY / REVERB panels -- 4 keys of 48 with 8 px gaps.
-const Rect kUtilsR[5] = {{1130, 555, 1178, 602}, {1186, 555, 1234, 602}, {1242, 555, 1290, 602}, {1298, 555, 1346, 602},
-                         {1130, 625, 1346, 672}};
+// right utilities: ON/OFF, LOCK, COPY, PASTE, < PAGE > -- the same 545..676 wing band, clear
+// of the right FX boxes (x >= 1365), between the LCD (ends 1055) and the DELAY / REVERB panels.
+const Rect kUtilsR[5] = {{1130, 556, 1178, 604}, {1186, 556, 1234, 604}, {1242, 556, 1290, 604}, {1298, 556, 1346, 604},
+                         {1130, 616, 1346, 664}};
 const char* const kUtilsRName[5] = {"ON/OFF", "LOCK", "COPY", "PASTE", "< PAGE >"};
 
-// right FX boxes (guide 6.3): DELAY (y 350..500), REVERB (y 520..670) -- the knobs above sit inside
+// right FX boxes (guide 6.3): DELAY (y 350..500), REVERB (y 520..670) -- the knobs above sit inside.
+// (v3.1 section 3.2) the classic dumbbell geometry: collar rings of radius 42 around each knob,
+// joined by the bridge bar whose waist band carries the row name.
 const Rect kDelayBox = {1365, 350, 1575, 500}, kReverbBox = {1365, 520, 1575, 670};
+constexpr float kFxKnobX[2] = {1408.f, 1532.f};   // (v6 2.3) the two columns of both FX rows
+constexpr float kFxKnobCy[2] = {425.f, 595.f};   // the two rows (DELAY, REVERB)
 
-// RIG D-pad (cx 1380, cy 805) + TAP (x 1485..1565, y 772..838)
-const Rect kRigPad = {1310, 735, 1450, 875};
-const Rect kTap = {1485, 772, 1565, 838};
+// (v6 3.2) the RIG D-pad: five identical 34 x 34 squares (4 px radius, 4 px gap) in a
+// stepped cross-shaped #1E4332 bezel with a 1px #C8D6CE border; the centre cap carries
+// crisp 9.5 px bold #ECEFED RIG text. TAP (78 x 66) right.
+const Rect kRigPad = {1320, 747, 1450, 877};         // the cross bezel's box (130 x 130, centred 1385, 812)
+const Rect kRigDirs[4] = {{1368, 749, 1402, 783}, {1368, 841, 1402, 875},   // N, S (34 x 34)
+                          {1322, 795, 1356, 829}, {1414, 795, 1448, 829}};  // W, E
+const Rect kRigHub = {1368, 795, 1402, 829};        // the 34 x 34 centre cap
+const Rect kTap = {1495, 774, 1573, 840};           // 78 x 66, right of the D-pad
 
 }  // namespace big
 
 // -- Small Touchscreen geometry (guide 6.4; 1024 x 600, scaled by width / 1024) ----------------------
 namespace compact {
 
-constexpr float kGearX = 974.f, kGearY = 0.f, kGearW = 50.f, kGearH = 34.f;
+constexpr float kGearX = 964.f, kGearY = 0.f, kGearW = 44.f, kGearH = 34.f;   // (v3.1 3.4) 16 px right margin
 
 const Rect kModes[4] = {{24, 184, 176, 228}, {24, 236, 176, 280}, {24, 288, 176, 332}, {24, 340, 176, 384}};
 const char* const kModeNames[4] = {"TUNER", "BROWSER", "PERFORM", "PROFILE"};
@@ -715,12 +838,19 @@ const Rect kSoftKeys[4] = {{263, 186, 367, 234}, {383, 186, 487, 234}, {503, 186
 const Rect kPageL = {210, 248, 254, 474}, kPageR = {746, 248, 790, 474};
 
 // the knobs the small layout keeps (guide 6.4 + section 4: NOISE GATE, VOLUME and the direct
-// DELAY / REVERB knobs are hidden; DLY / REV pads bring those parameters onto the LCD sliders)
+// DELAY / REVERB knobs are hidden; DLY / REV pads bring those parameters onto the LCD sliders).
+// (v4) d is R_outer now, so each knob is sized to keep its whole collar inside its zone; the 4
+// soft knobs (cy 534, R 39) leave an 11 px dark gap below the LCD bezel's bottom frame (476 +
+// 5 + 3 = 484 to 495) -- the micro-fix's 8 px floor, so no top LED is ever clipped.
 const LayoutKnob kKnobs[] = {
-    {RackKnob::Gain, 860, 252, 78, "GAIN"},
-    {RackKnob::MasterVolume, 954, 252, 78, "MASTER"},
+    {RackKnob::Gain, 860, 252, 74, "GAIN"},
+    {RackKnob::MasterVolume, 954, 252, 74, "MASTER"},
+    // (v7 2.2.1) the 2x2 right cluster: TYPE matches GAIN's exact 74 px diameter on the same
+    // cx (860), so GAIN / MASTER / TYPE / TAP read as one aligned grid
     {RackKnob::Type, 860, 376, 74, "TYPE"},
-    {RackKnob::Browse, 100, 532, 82, "BROWSE"},
+    // (v6 3.5) BROWSE matches the 4 soft knobs: the same 78 px outer diameter on the same
+    // centre line (cy 534), so all 5 bottom encoders sit on one horizontal axis
+    {RackKnob::Browse, 100, 534, 78, "BROWSE"},
     {RackKnob::Soft1, 315, 534, 78, ""},
     {RackKnob::Soft2, 435, 534, 78, ""},
     {RackKnob::Soft3, 555, 534, 78, ""},
@@ -730,22 +860,50 @@ constexpr int kNumKnobs = (int)(sizeof kKnobs / sizeof kKnobs[0]);
 
 const Rect kStore = {818, 448, 902, 502}, kExit = {912, 448, 996, 502};
 const Rect kTools = {818, 518, 996, 576};
-// round glowing TAP pad (guide 6.4: cx 954, cy 376, d 72)
-const Rect kTap = {954.f - 36.f, 376.f - 36.f, 954.f + 36.f, 376.f + 36.f};
+// (v4 4.2 point 2) TAP is a rounded rectangle matching STORE / EXIT below it, with a
+// horizontal 24 x 5 pill beat-LED centred near its top edge.
+// (v7 2.2.1) the 2x2 grid: 82 x 64, centred exactly under MASTER (cx 954) -- its centre row
+// (cy 376) lines up with TYPE beside it, so the right column reads as a clean 2x2 cluster
+const Rect kTap = {913, 344, 995, 408};
 
-// the TOOLS drawer (guide 6.2): x 520..1004, y 174..584, over the right half of the lower panel
-const Rect kDrawer = {520, 174, 1004, 584};
-// its button grid: 104 x 58 pads, 10 px gaps, 3 rows x 4
-const char* const kDrawerRows[3][4] = {
+// the TOOLS drawer (guide 6.2, v6 2.4): x 512..1006, y 174..489, over the right half of the
+// lower panel -- COMPACT, with zero unused bottom whitespace. The dedicated header: a 38 px
+// forest-green bar (y 174..212) carrying "TOOLS & QUICK ACTIONS" left-aligned and the 28 x 28
+// X close key at its right (5 px top/bottom inset, y 179..207 -- 100% inside the header bar),
+// with a 1 px #C8D6CE bottom separator. The 4 x 4 grid starts 8 px below the header and the
+// card's bottom border sits exactly 12 px below row 4 (477 + 12 = 489). The tiles are
+// 112 x 58 (well above the 44 px touch minimum), 8 px gaps both axes.
+const Rect kDrawer = {512, 174, 1006, 489};
+constexpr float kDrawerHeaderH = 38.f;                       // the green header bar
+constexpr float kDrawerKeyW = 112.f, kDrawerKeyH = 58.f, kDrawerGap = 8.f;
+constexpr float kDrawerGridTop = kDrawerHeaderH + 1.f + 8.f;   // header + separator + 8 px
+constexpr float kDrawerFloor = 5.f;                          // the floor below row 4
+// the grid's cells, in design px (both hit-tests and the layer draw use these -- one source)
+Rect DrawerCell(int row, int col) {
+  return Rect{kDrawer.l + kDrawerGap + col * (kDrawerKeyW + kDrawerGap),
+              kDrawer.t + kDrawerGridTop + row * (kDrawerKeyH + kDrawerGap),
+              kDrawer.l + kDrawerGap + col * (kDrawerKeyW + kDrawerGap) + kDrawerKeyW,
+              kDrawer.t + kDrawerGridTop + row * (kDrawerKeyH + kDrawerGap) + kDrawerKeyH};
+}
+// the X close key: 28 x 28, centred inside the 38 px header (5 px top/bottom inset)
+Rect DrawerXRect() {
+  return Rect{kDrawer.r - 5.f - 28.f, kDrawer.t + 5.f, kDrawer.r - 5.f, kDrawer.t + 5.f + 28.f};
+}
+const char* const kDrawerRows[4][4] = {
     {"ON/OFF", "LOCK", "COPY", "PASTE"},
     {"UNDO", "REDO", "QUICK", "EXIT"},
     {"SYSTEM", "RIG", "BANK -", "BANK +"},
+    {"GATE -", "GATE +", "RIG VOL -", "RIG VOL +"},
 };
+// rows 0..2 fire their RackButton; row 3 steps the Noise Gate / Rig Volume knobs (DrawDrawerKey)
 const RackButton kDrawerBtn[3][4] = {
     {RackButton::OnOff, RackButton::Lock, RackButton::Copy, RackButton::Paste},
     {RackButton::Undo, RackButton::Redo, RackButton::Quick, RackButton::Exit},
     {RackButton::System, RackButton::Rig, RackButton::RigUp, RackButton::RigDown},
 };
+// row 3: which knob a cell steps, and the sign (v3.1 4.1: +/-5% of range per tap)
+const RackKnob kDrawerStepKnob[4] = {RackKnob::NoiseGate, RackKnob::NoiseGate, RackKnob::Volume, RackKnob::Volume};
+const float kDrawerStepSign[4] = {-1.f, 1.f, -1.f, 1.f};
 
 }  // namespace compact
 
@@ -776,6 +934,63 @@ void TouchPanelControl::OnResize() {
   if (want != mLayout) mLayout = want;   // the plugin re-attaches on a crossing (ApplyLayout)
 }
 
+// ---- the TOOLS drawer's layer seam (v3.1 section 2.2) ------------------------------------------------
+// The card and its grid, in canvas pixels, for the TouchDrawerLayer to draw; the geometry is the
+// chassis's own (compact::kDrawer), so the layer cannot drift from the hit-test.
+
+bool TouchPanelControl::DrawerHitKey(float x, float y, int& row, int& col) const {
+  const Rect& D = compact::kDrawer;
+  row = col = -1;
+  if (mLayout != Layout::Small) return false;
+  const float dx = DX(x), dy = DY(y);
+  if (!(dx >= D.l && dx < D.r && dy >= D.t && dy < D.b)) return false;
+  // (v5 2.1) the header band is its own zone: the X key closes (-2), the rest of the header is
+  // swallowed (the label area must NOT dismiss the drawer)
+  const Rect xr = compact::DrawerXRect();
+  if (dx >= xr.l && dx < xr.r && dy >= xr.t && dy < xr.b) { row = -2; return true; }
+  if (dy < D.t + compact::kDrawerGridTop) { row = -3; return true; }
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c) {
+      const Rect cell = compact::DrawerCell(r, c);
+      if (dx >= cell.l && dx < cell.r && dy >= cell.t && dy < cell.b) {
+        row = r; col = c;
+        return true;
+      }
+    }
+  return true;   // inside the card, off the grid: the caller dismisses
+}
+
+IRECT TouchPanelControl::DrawerCardRect() const {
+  const Rect& D = compact::kDrawer;
+  return IRECT(X(D.l), Y(D.t), X(D.r), Y(D.b));
+}
+
+// (v4 4.3 point 2) the latched state a drawer tile glows with: ON/OFF while the rig runs, LOCK
+// while the rig is locked -- the same ButtonLight sources the classic's hardware keys read
+float TouchPanelControl::DrawerKeyLatchedForDraw(int which) const {
+  if (mLayout != Layout::Small) return 0.f;
+  const RackButton b = which == 0 ? RackButton::OnOff : RackButton::Lock;
+  return mRack->ButtonLight(b) > 0.f ? 1.f : 0.f;
+}
+
+bool TouchPanelControl::DrawerKeyDispatch(int row, int col) {  if (row < 3) {
+    mRack->ButtonPressed(compact::kDrawerBtn[row][col]);
+    // guide 6.2: a key that opens an LCD menu closes the drawer, so the menu is in view at once
+    const RackButton b = compact::kDrawerBtn[row][col];
+    const bool closes = b == RackButton::System || b == RackButton::Rig || b == RackButton::Quick || b == RackButton::Exit;
+    if (closes) mToolsOpen = false;
+    return !closes;   // true = the drawer stays open
+  }
+  // row 3 (v3.1 4.1): +/-5% of the knob's range through the same 40 Hz queue a drag uses, so the
+  // step lands on the DSP exactly like a turn; the drawer stays open for more steps
+  const RackKnob k = compact::kDrawerStepKnob[col];
+  const double v = mRack->KnobValue(k);
+  const double target = std::max(0.0, std::min(1.0, v + 0.05 * (double)compact::kDrawerStepSign[col]));
+  mTouch->QueueKnobTurn(k, target - v);
+  mTouch->FlushQueuedKnobTurns();
+  return true;
+}
+
 // ---- hit testing (design units of the active layout; the classic panel re-runs KnobAt / ButtonAt) ----
 
 TouchPanelControl::Hit TouchPanelControl::hitTest(float x, float y) const {
@@ -784,18 +999,22 @@ TouchPanelControl::Hit TouchPanelControl::hitTest(float x, float y) const {
   auto in = [&](const Rect& r) { return x >= r.l && x < r.r && y >= r.t && y < r.b; };
   const Rect* const pads = big ? big::kPadsBig : compact::kPadsSmall;
 
-  // the small layout's drawer, while open, takes the whole drawer zone (guide 6.2: outside taps close)
+  // the small layout's drawer, while open, takes the whole canvas (guide 6.2 / v3.1 2.2: the layer's
+  // scrim consumes outside taps, the chassis resolves what they hit -- the card's grid, or a dismiss).
+  // The TOOLS key itself sits under the card while the drawer is open, so it cannot be re-tapped:
+  // the grid resolves first and the card's off-grid area (the key's zone included) dismisses.
   if (!big && mToolsOpen) {
-    if (in(compact::kTools)) { h.kind = kHitTools; h.index = -2; return h; }   // the TOOLS key re-tapped: close
     if (!in(compact::kDrawer)) { h.kind = kHitTools; h.index = -1; return h; }   // outside: dismiss (guide 6.2)
-    const float gx = compact::kDrawer.l + 8.f, gy = compact::kDrawer.t + 8.f;
-    const float kw = 104.f, kh = 58.f, gap = 10.f;
-    for (int r = 0; r < 3; ++r)
+    // (v5 2.1) the header band: the X key closes (index -4); a tap on the header's label area
+    // does nothing (index -5), so the drawer stays open while a finger reads its title
+    const Rect xr = compact::DrawerXRect();
+    if (in(xr)) { h.kind = kHitTools; h.index = -4; return h; }
+    if (y < compact::kDrawer.t + compact::kDrawerGridTop) { h.kind = kHitTools; h.index = -5; return h; }
+    for (int r = 0; r < 4; ++r)
       for (int c = 0; c < 4; ++c) {
-        const Rect cell{gx + c * (kw + gap), gy + r * (kh + gap), gx + c * (kw + gap) + kw, gy + r * (kh + gap) + kh};
-        if (in(cell)) { h.kind = kHitTools; h.index = r * 4 + c; return h; }
+        if (in(compact::DrawerCell(r, c))) { h.kind = kHitTools; h.index = r * 4 + c; return h; }
       }
-    h.kind = kHitTools;   // a tap inside the drawer but off the grid: dismiss
+    h.kind = kHitTools;   // a tap inside the card but off the grid: dismiss
     h.index = -3;
     return h;
   }
@@ -894,11 +1113,17 @@ TouchPanelControl::Hit TouchPanelControl::hitTest(float x, float y) const {
   // TAP + the big layout's RIG D-pad
   if (in(big ? big::kTap : compact::kTap)) { h.kind = kHitPad; h.index = 80; h.button = (int)RackButton::Tap; return h; }
   if (big && in(big::kRigPad)) {
-    const Rect& R = big::kRigPad;
-    const float cx = (R.l + R.r) / 2, cy = (R.t + R.b) / 2;
-    h.kind = kHitPad; h.index = 81;
-    if (std::fabs(y - cy) > std::fabs(x - cx)) h.button = (int)(y < cy ? RackButton::RigUp : RackButton::RigDown);
-    else h.button = (int)(x < cx ? RackButton::RigLeft : RackButton::RigRight);
+    // the stepped cross: which of the five elements (v3.1 3.3). The 4 direction pads first (they
+    // sit inside the bezel's arms), then the hub; a press between them falls to the plate (none)
+    for (int k = 0; k < 4; ++k)
+      if (in(big::kRigDirs[k])) {
+        h.kind = kHitPad; h.index = 81; h.dir = k;
+        h.button = (int)(k == 0 ? RackButton::RigUp : k == 1 ? RackButton::RigDown
+                       : k == 2 ? RackButton::RigLeft : RackButton::RigRight);
+        return h;
+      }
+    if (in(big::kRigHub)) { h.kind = kHitNone; h.index = -1; return h; }   // the hub is silkscreen only
+    h.kind = kHitNone; h.index = -1;   // the bezel plate between the pads: nothing
     return h;
   }
   return h;
@@ -946,24 +1171,33 @@ void TouchPanelControl::Draw(IGraphics& g) {
     const Rect gear = big ? Rect{big::kGearX, big::kGearY, big::kGearX + big::kGearW, big::kGearY + big::kGearH}
                           : Rect{compact::kGearX, compact::kGearY, compact::kGearX + compact::kGearW, compact::kGearY + compact::kGearH};
     const IRECT gr = rect(gear);
-    const float gcx = gr.MW(), gcy = gr.MH(), gr2 = std::min(gr.W(), gr.H()) * 0.30f;
-    nvgBeginPath(vg); nvgCircle(vg, gcx, gcy, gr2 * 1.9f);
+    const float gcx = gr.MW(), gcy = gr.MH(), gr2 = std::min(gr.W(), gr.H()) * 0.26f;   // a 24 px icon of the 44 px key
+    // (v5 2.4) the key plate: a rounded-square hardware key, not a circle -- a circular plate
+    // behind the cog reads as a wheel rim at small sizes and turns the icon into a ship's wheel
+    nvgBeginPath(vg); nvgRoundedRect(vg, gcx - gr2 * 1.62f, gcy - gr2 * 1.62f, gr2 * 3.24f, gr2 * 3.24f, gr2 * 0.55f);
     nvgFillColor(vg, rgba(touch::kGroupFill, mPressed >= 0 && mPressedKind == kHitChrome ? 1.f : 0.85f));
     nvgFill(vg);
-    nvgStrokeColor(vg, rgba(touch::kSilk, 0.9f)); nvgStrokeWidth(vg, L(1.1f));
-    // the gear glyph: a ring + 8 teeth + the hub
+    nvgStrokeColor(vg, rgba(touch::kSilk, 0.9f)); nvgStrokeWidth(vg, L(1.1f)); nvgStroke(vg);
+    // (v5 2.4) the clean 8-tooth mechanical gear silhouette: one #C8D6CE filled cog path -- 8
+    // wedge teeth fused onto the body, no outer enclosing ring (the old stroked circle read as a
+    // ship's wheel) -- with the axle hole in the key's own #262928. The icon spans ~22 px of
+    // the 44 px hit-box (rOut = gr2 * 1.38, and gr2 = 0.26 * min(W,H)).
+    const float rOut = gr2 * 1.38f, rBody = gr2 * 0.92f, halfTooth = kPi / 16.f;
     nvgBeginPath(vg);
-    nvgArc(vg, gcx, gcy, gr2, 0, 2 * kPi, NVG_CW);
-    nvgStrokeColor(vg, rgba(touch::kSilk)); nvgStrokeWidth(vg, L(2.2f)); nvgStroke(vg);
     for (int i = 0; i < 8; ++i) {
       const float a = (float)(i * kPi / 4);
-      const float x0 = gcx + gr2 * 0.78f * std::cos(a), y0 = gcy + gr2 * 0.78f * std::sin(a);
-      const float x1 = gcx + gr2 * 1.42f * std::cos(a), y1 = gcy + gr2 * 1.42f * std::sin(a);
-      nvgBeginPath(vg); nvgMoveTo(vg, x0, y0); nvgLineTo(vg, x1, y1);
-      nvgStrokeColor(vg, rgba(touch::kSilk)); nvgStrokeWidth(vg, L(2.6f)); nvgLineCap(vg, NVG_ROUND); nvgStroke(vg);
+      const float at0 = a - halfTooth, at1 = a + halfTooth;         // the tooth's flanks
+      const float ab1 = a + 2.f * halfTooth, ab0 = a - 2.f * halfTooth;   // the body gap to each side
+      if (i == 0) nvgMoveTo(vg, gcx + rBody * std::cos(ab0), gcy + rBody * std::sin(ab0));
+      else nvgLineTo(vg, gcx + rBody * std::cos(ab0), gcy + rBody * std::sin(ab0));
+      nvgLineTo(vg, gcx + rOut * std::cos(at0), gcy + rOut * std::sin(at0));   // out the flank
+      nvgLineTo(vg, gcx + rOut * std::cos(at1), gcy + rOut * std::sin(at1));   // across the tooth's tip
+      nvgLineTo(vg, gcx + rBody * std::cos(ab1), gcy + rBody * std::sin(ab1)); // back down to the body
     }
-    nvgBeginPath(vg); nvgCircle(vg, gcx, gcy, gr2 * 0.30f);
+    nvgClosePath(vg);
     nvgFillColor(vg, rgba(touch::kSilk)); nvgFill(vg);
+    nvgBeginPath(vg); nvgCircle(vg, gcx, gcy, gr2 * 0.34f);
+    nvgFillColor(vg, rgba(touch::kChassis)); nvgFill(vg);
     // a lit rim when the engine is not configured yet: the settings hold the import
     if (!mTouch->EngineReady() && mTouch->FirmwareImported() == false) {
       nvgBeginPath(vg); nvgArc(vg, gcx, gcy, gr2 * 1.9f, 0, 2 * kPi, NVG_CW);
@@ -1033,10 +1267,30 @@ void TouchPanelControl::Draw(IGraphics& g) {
         const float pulse = mPadGestures[(size_t)idx].pulse(std::chrono::steady_clock::now());
         if (ledOn) lit = 0.55f + 0.45f * pulse;
         else if (pulse > 0) { lit = pulse * 0.5f; ledRgb = touch::kHalo; }
-        // the focused module (its page is open on the LCD) glows steady (guide 3, "focused module pad")
-        if (mTouch->OpenModuleId() == (int)m) lit = std::max(lit, 0.85f);
-        DrawTouchPad(g, pr, kPads[(size_t)idx].label, lit, mPadGestures[(size_t)idx].pressed(), L(6),
-                     (big ? 17.f : 12.5f) * s);
+        // (v7 2.1.5) the three-state hierarchy: Off = #26292B dark slate with #B8C0BE text;
+        // On (its category LED lit) = the #7E8482 brushed neutral grey at the FULL spec value --
+        // the pulse no longer dims the base toward idle, it only adds a subtle sheen shimmer --
+        // with the #B8C0BE top bevel and #FFFFFF bold label; Focused (its page open on the
+        // LCD) = the luminous #ECEFED cool-white with the #141817 label.
+        const bool focused = mTouch->OpenModuleId() == (int)m;
+        if (focused) {
+          DrawTouchPad(g, pr, kPads[(size_t)idx].label, 1.f, mPadGestures[(size_t)idx].pressed(), L(6),
+                       (big ? 17.f : 12.5f) * s);
+        } else {
+          // engaged pads render AT the spec #7E8482 (lit 1.0, silverLit); a press pulse overlays
+          // a transient darkening via the pressed flag, and the sheen shimmer carries the life
+          DrawTouchPad(g, pr, kPads[(size_t)idx].label, ledOn ? 1.f : lit,
+                       mPadGestures[(size_t)idx].pressed(), L(6), (big ? 17.f : 12.5f) * s, false,
+                       (ledOn || pulse > 0) ? 1.f : 0.f);
+        }
+        // (v6 2.2) the FOCUS frame: a crisp pure-white outer frame around whichever pad is
+        // currently selected on the LCD -- neutral monochrome, distinct from the pad's own
+        // on/off state, so a player reads (a) which effects are ON from the category LED and
+        // the brushed-grey cap, and (b) which slot is being edited from this frame
+        if (mTouch->OpenModuleId() == (int)m) {
+          nvgBeginPath(vg); nvgRoundedRect(vg, pr.L - L(2.5f), pr.T - L(2.5f), pr.W() + L(5), pr.H() + L(5), L(8));
+          nvgStrokeColor(vg, nvgRGBAf(1, 1, 1, 0.95f)); nvgStrokeWidth(vg, L(1.5f)); nvgStroke(vg);
+        }
         // the category LED above the pad
         led(vg, pr.MW(), Y(ledY), L(4.2f), ledOn || pulse > 0, ledRgb);
       }
@@ -1052,12 +1306,76 @@ void TouchPanelControl::Draw(IGraphics& g) {
                  mPressed == 60 + i && mPressedKind == kHitPad, L(7), (big ? 16.f : 12.5f) * s);
   }
 
+  // ---- (v3.1 section 3.1) the big layout's central sub-chassis: the classic panel's recessed
+  // matte-black bay and forest-green framing around the centre controls, instead of controls
+  // floating on the uniform chassis. Three tiers, all drawn before the controls that sit in them.
+  if (big) {
+    const auto poly = [&](const float* pts, int n, NVGcolor fill, NVGcolor stroke, float sw) {
+      nvgBeginPath(vg);
+      nvgMoveTo(vg, rx(pts[0]), ry(pts[1]));
+      for (int i = 1; i < n; ++i) nvgLineTo(vg, rx(pts[i * 2]), ry(pts[i * 2 + 1]));
+      nvgClosePath(vg);
+      nvgFillColor(vg, fill); nvgFill(vg);
+      if (sw > 0) { nvgStrokeColor(vg, stroke); nvgStrokeWidth(vg, sw); nvgStroke(vg); }
+    };
+    // 1. the upper trapezoid recess (#151716, 1px #3A403E bevel): TYPE, the 4 soft keys, BROWSE
+    //    and EXIT sit in it; its edges slant inward going down (the reference's silhouette).
+    //    (v6 3.1) both tiers share the SYMMETRICAL outer horizontal bounds x 396..1204, so the
+    //    dark recess and the green Soft-Button band beneath mirror the classic console cleanly
+    poly((const float[]){396, 413, 1204, 413, 1159, 499, 441, 499}, 4,
+         rgba(0x151716), rgba(0x3A403E, 0.9f), 1.f);
+    //    the forest-green upper bezel under the keys, with the 4 crisp pointer lines connecting
+    //    each soft button down to its LCD column (guide 3.1: "vertical pointer lines", 1.5px silk)
+    fillRR(vg, rx(396), ry(481), L(808), L(54), L(7), nvgLinearGradient(vg, 0, ry(481), 0, ry(535),
+             rgba(green(0.33f, 0.28f)), rgba(green(0.30f, 0.22f))));
+    nvgBeginPath(vg); nvgRoundedRect(vg, rx(396) + 0.5f, ry(481) + 0.5f, L(808) - 1, L(54) - 1, L(7));
+    nvgStrokeColor(vg, rgba(touch::kSilk, 0.35f)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+    for (int i = 0; i < 4; ++i) {   // the pointer lines, key centre -> LCD top
+      const float cx = (big::kSoftKeys[i].l + big::kSoftKeys[i].r) / 2;
+      nvgBeginPath(vg); nvgMoveTo(vg, rx(cx), ry(479)); nvgLineTo(vg, rx(cx), ry(534));
+      nvgStrokeColor(vg, rgba(touch::kSilk, 0.8f)); nvgStrokeWidth(vg, L(1.5f)); nvgLineCap(vg, NVG_BUTT); nvgStroke(vg);
+    }
+    // 2. the middle utility wing recesses (#151716), flush against the LCD bezel's left and right
+    //    edges: the left 2x3 cluster and the right utility cluster sit in them.
+    //    (v6 3.4) both wings share the exact same band y 545..676
+    fillRR(vg, rx(243), ry(545), L(282), L(131), L(8), rgba(0x151716));
+    strokeRR(vg, rx(243), ry(545), L(282), L(131), L(8), rgba(0x3A403E, 0.8f), 1.f);
+    fillRR(vg, rx(1122), ry(545), L(236), L(131), L(8), rgba(0x151716));
+    strokeRR(vg, rx(1122), ry(545), L(236), L(131), L(8), rgba(0x3A403E, 0.8f), 1.f);
+    // 3. the lower soft-knob apron: a #151716 recess under the LCD, the forest-green apron inside
+    //    it behind the 4 soft knobs, and the 4 angled pointer lines linking each knob up to its
+    //    LCD parameter column
+    fillRR(vg, rx(519), ry(713), L(542), L(168), L(9), rgba(0x151716));
+    strokeRR(vg, rx(519), ry(713), L(542), L(168), L(9), rgba(0x3A403E, 0.8f), 1.f);
+    fillRR(vg, rx(529), ry(721), L(522), L(152), L(7), nvgLinearGradient(vg, 0, ry(721), 0, ry(873),
+             rgba(green(0.33f, 0.28f)), rgba(green(0.30f, 0.22f))));
+    nvgBeginPath(vg); nvgRoundedRect(vg, rx(529) + 0.5f, ry(721) + 0.5f, L(522) - 1, L(152) - 1, L(7));
+    nvgStrokeColor(vg, rgba(touch::kSilk, 0.35f)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+    for (int i = 0; i < 4; ++i) {   // LCD column centre (712) -> the knob's collar top (748)
+      const float colCx = big::kLcd.l + (big::kLcd.r - big::kLcd.l) * (0.25f + 0.25f * i);
+      const float kx = big::kKnobs[10 + i].cx;
+      nvgBeginPath(vg); nvgMoveTo(vg, rx(colCx), ry(712)); nvgLineTo(vg, rx(kx), ry(748));
+      nvgStrokeColor(vg, rgba(touch::kSilk, 0.8f)); nvgStrokeWidth(vg, L(1.5f)); nvgLineCap(vg, NVG_BUTT); nvgStroke(vg);
+    }
+  }
+
   // ---- input / output ladders + their buttons ----
   {
     const IRECT inb = rect(big ? big::kInputBtn : compact::kInBtn);
     const IRECT outb = rect(big ? big::kOutputBtn : compact::kOutBtn);
     const IRECT inm = rect(big ? big::kInputMeter : compact::kInMeter);
     const IRECT outm = rect(big ? big::kOutputMeter : compact::kOutMeter);
+    // (v3.1 section 3.4) the big layout's ladders get the small layout's clean recessed housing:
+    // a #141716 frame behind the ladder, its rim catching light, the label in the gap above --
+    // never clipped against the button above (INPUT / OUTPUT print in full on the buttons)
+    if (big) {
+      for (const IRECT* m : {&inm, &outm}) {
+        fillRR(vg, m->L - L(5), m->T - L(12), m->W() + L(10), m->H() + L(17), L(4), rgba(0x141716));
+        nvgBeginPath(vg); nvgRoundedRect(vg, m->L - L(5) + 0.5f, m->T - L(12) + 0.5f, m->W() + L(10) - 1, m->H() + L(17) - 1, L(4));
+        nvgStrokePaint(vg, nvgLinearGradient(vg, 0, m->T - L(12), 0, m->B + L(5), nvgRGBAf(1, 1, 1, 0.10f), nvgRGBAf(1, 1, 1, 0.22f)));
+        nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+      }
+    }
     DrawTouchPad(g, inb, big ? "INPUT" : "IN", mPressed == 0 && mPressedKind == kHitLadder ? 0.4f : 0.f,
                  mPressed == 0 && mPressedKind == kHitLadder, L(5), (big ? 13.f : 11.f) * s);
     DrawTouchPad(g, outb, big ? "OUTPUT" : "OUT", mPressed == 1 && mPressedKind == kHitLadder ? 0.4f : 0.f,
@@ -1067,39 +1385,57 @@ void TouchPanelControl::Draw(IGraphics& g) {
     drawMeterLadder(vg, inm.L, inm.T, inm.W(), inm.H(), pk, clip, true);
     mTouch->OutLevelDb(pk, clip);
     drawMeterLadder(vg, outm.L, outm.T, outm.W(), outm.H(), pk, clip, true);
-    // clip labels (band sits inside the 10 px gap between the button and its ladder, clear of both)
-    boldText(g, IText(8.5f * s, IColor(255, 236, 237, 238), "Roboto-Regular", EAlign::Center, EVAlign::Top),
-             "IN", IRECT(inm.L - 2, inm.T - 9 * s, inm.R + 2, inm.T), 0.3f * s);
-    boldText(g, IText(8.5f * s, IColor(255, 236, 237, 238), "Roboto-Regular", EAlign::Center, EVAlign::Top),
-             "OUT", IRECT(outm.L - 2, outm.T - 9 * s, outm.R + 2, outm.T), 0.3f * s);
+    // clip labels, inside the housing's gap band. (v4 micro-fix 4) the big layout's IN gets its
+    // full 14 px vertical line-height so the glyph never clips against the housing's rim; the
+    // small layout keeps its 10 px gap band. (v4 4.1 point 3) only the INPUT ladder carries a
+    // band label -- the OUTPUT ladder sits under its own labeled button, and the stray clipped
+    // OUT text that used to print under the ON/OFF key is gone.
+    // (v6 3.3) BOTH ladders carry their band label in a full 14 px line-height box with
+    // symmetric 4 px padding: IN under INPUT, OUT under OUTPUT -- never clipped, never cramped
+    if (big) {
+      boldText(g, IText(14.f * s, IColor(255, 236, 239, 237), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
+               "IN", IRECT(inm.L - 2, inm.T - L(12), inm.R + 2, inm.T + L(2)), 0.f);
+      boldText(g, IText(14.f * s, IColor(255, 236, 239, 237), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
+               "OUT", IRECT(outm.L - 2, outm.T - L(12), outm.R + 2, outm.T + L(2)), 0.f);
+    } else {
+      boldText(g, IText(8.5f * s, IColor(255, 236, 239, 237), "Roboto-Regular", EAlign::Center, EVAlign::Top),
+               "IN", IRECT(inm.L - 2, inm.T - 9 * s, inm.R + 2, inm.T), 0.3f * s);
+      boldText(g, IText(8.5f * s, IColor(255, 236, 239, 237), "Roboto-Regular", EAlign::Center, EVAlign::Top),
+               "OUT", IRECT(outm.L - 2, outm.T - 9 * s, outm.R + 2, outm.T), 0.3f * s);
+    }
   }
 
-  // ---- the big layout's DELAY / REVERB fields, drawn under their knobs (the classic dumbbells:
-  // a round area around each knob joined by a band that carries the row name, grey-green with a
-  // lighter rim and dark wells under the knobs) ----
+  // ---- the big layout's DELAY / REVERB fields (v6 2.3): the #1E4332 figure-eight collar
+  // rings STRICTLY CONCENTRIC with the knob centres (kFxKnobX / kFxKnobCy, R 42 around the
+  // 34 px knobs -- a uniform 8 px green ring through all 360°), joined by the 26 px-tall
+  // bridge (seamlessly tangent to both circles), the row name centred in the clear span ----
   if (big) {
     for (int fx = 0; fx < 2; ++fx) {
-      const float cy = fx == 0 ? 435.f : 605.f;
-      const float kx[2] = {1420.f, 1520.f};
+      const float cy = big::kFxKnobCy[fx];
+      const float kx[2] = {big::kFxKnobX[0], big::kFxKnobX[1]};
       auto shape = [&](float grow) {
         nvgBeginPath(vg);
-        nvgCircle(vg, rx(kx[0]), ry(cy), L(40 + grow));
-        nvgCircle(vg, rx(kx[1]), ry(cy), L(40 + grow));
+        nvgCircle(vg, rx(kx[0]), ry(cy), L(42 + grow));
+        nvgCircle(vg, rx(kx[1]), ry(cy), L(42 + grow));
         nvgRect(vg, rx(kx[0]), ry(cy - 13 - grow), L(kx[1] - kx[0]), L(26 + 2 * grow));
       };
-      shape(1.8f);
+      // the 1px #C8D6CE outer border of the whole field (the collar rings + the bridge)
+      shape(1.0f);
+      nvgStrokeColor(vg, rgba(touch::kSilk, 0.75f)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+      shape(0.f);
       nvgFillColor(vg, rgba(green(0.24f, 0.47f))); nvgFill(vg);
-      shape(0);
-      nvgFillPaint(vg, nvgLinearGradient(vg, 0, ry(cy - 40), 0, ry(cy + 40), rgba(green(0.28f, 0.30f)), rgba(green(0.28f, 0.24f))));
+      shape(-0.5f);
+      nvgFillPaint(vg, nvgLinearGradient(vg, 0, ry(cy - 42), 0, ry(cy + 42), rgba(green(0.28f, 0.30f)), rgba(green(0.28f, 0.24f))));
       nvgFill(vg);
       for (float k : kx) {   // the dark wells under the knobs
         nvgBeginPath(vg); nvgCircle(vg, rx(k), ry(cy), L(34));
         nvgFillPaint(vg, nvgRadialGradient(vg, rx(k), ry(cy), L(24), L(34), rgba(green(0.21f, 0.05f), 0.85f), rgba(green(0.21f, 0.05f), 0.f)));
         nvgFill(vg);
       }
-      // the row name above the field, clear of the knobs and their collars, the classic's silkscreen
-      boldText(g, IText(11.f * s, IColor(255, 236, 237, 238), "Roboto-Regular", EAlign::Center, EVAlign::Top),
-               fx == 0 ? "DELAY" : "REVERB", IRECT(rx(1370), ry(fx == 0 ? 353.f : 523.f), rx(1570), ry(fx == 0 ? 377.f : 547.f)), 0.3f * s);
+      // (v6 2.3) the row name centred in the 40 px clear span between the two knob edges:
+      // 9.5 px bold uppercase #ECEFED, centred between the rims (kx + 28 .. kx + 96)
+      boldText(g, IText(9.5f * s, IColor(255, 236, 239, 237), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
+               fx == 0 ? "DELAY" : "REVERB", IRECT(rx(kx[0] + 28), ry(cy - 10), rx(kx[1] - 28), ry(cy + 10)), 0.3f * s);
     }
   }
 
@@ -1109,11 +1445,8 @@ void TouchPanelControl::Draw(IGraphics& g) {
     const int n = big ? big::kNumKnobs : compact::kNumKnobs;
     for (int i = 0; i < n; ++i) {
       const float cx = X(K[i].cx), cy = Y(K[i].cy), r = K[i].d / 2 * s;
-      // the small layout's TOOLS drawer slides over this zone; a knob beneath it (and its label,
-      // which would peek out below the drawer's bottom edge) is not drawn while it is open
-      if (!big && mToolsOpen && cx > X(compact::kDrawer.l) - r * 1.2f && cx < X(compact::kDrawer.r) + r * 1.2f &&
-          cy > Y(compact::kDrawer.t) - r * 1.2f && cy < Y(compact::kDrawer.b) + r * 1.6f)
-        continue;
+      // (v3.1 2.2) the open TOOLS drawer is a translucent scrim on the layer control: knobs under
+      // it stay drawn (dimmed by the scrim), exactly like the rest of the panel
       const bool soft = asInt(K[i].id) >= asInt(RackKnob::Soft1) && asInt(K[i].id) <= asInt(RackKnob::Soft4);
       const bool stepping = K[i].id == RackKnob::Type || K[i].id == RackKnob::Browse;
       const double v = mRack->KnobValue(K[i].id);
@@ -1124,38 +1457,36 @@ void TouchPanelControl::Draw(IGraphics& g) {
         label = Lc.knobLabel[(size_t)(asInt(K[i].id) - asInt(RackKnob::Soft1))];
         if (label.empty()) label = "-";
       }
-      // the classic cap: ten shallow flutes around brushed silver, the dish, the bright bevel, the
-      // mark groove in the cap; the flutes turn with the value like the classic's (guide 3's silver)
-      knobCap(vg, cx, cy, r, s, v, !stepping);
+      // the classic cap: (v4 2.2) one exact center, the ratio radii, the shadow on the cap only.
+      // TYPE / BROWSE (stepping) render the classic's plain dark-bezel encoder -- no LED collar
+      knobCap(vg, cx, cy, r, s, v, !stepping, !stepping);
       if (stepping) {
         // the printed scale of the classic's stepping knobs: 11 silk ticks around the collarless rim
         for (int t = 0; t < 11; ++t) {
-          const float ta = (float)((-135 + 27.0 * t) * kPi / 180.0);
+          // (v6 2.1) the printed scale uses the unified frame too: ticks at 135° + t * 27°
+          const float ta = knobThetaDeg(t / 10.0) * kPi / 180.f;
           nvgBeginPath(vg);
-          nvgMoveTo(vg, cx + (r * 1.14f + L(1)) * std::sin(ta), cy - (r * 1.14f + L(1)) * std::cos(ta));
-          nvgLineTo(vg, cx + (r * 1.14f + L(4.5)) * std::sin(ta), cy - (r * 1.14f + L(4.5)) * std::cos(ta));
+          nvgMoveTo(vg, cx + (r * 0.88f + L(1.5f)) * std::cos(ta), cy + (r * 0.88f + L(1.5f)) * std::sin(ta));
+          nvgLineTo(vg, cx + (r * 1.02f) * std::cos(ta), cy + (r * 1.02f) * std::sin(ta));
           nvgStrokeColor(vg, rgba(0xE2E4E6, 0.92f)); nvgStrokeWidth(vg, std::max(1.f, 1.15f * s)); nvgLineCap(vg, NVG_BUTT); nvgStroke(vg);
         }
       } else {
-        // the 13-segment collar of domed LEDs (guide 3: #27E89E lit, #18221E unlit), tight to the
-        // cap's flare ring; the big knobs also carry the classic's printed scale ticks outside it
-        const double vv = std::max(0.0, std::min(1.0, v));
-        const int segs = 13;
-        const int litCount = (int)std::lround(vv * (segs - 1));
-        for (int k = 0; k < segs; ++k) {
-          const float sa = (float)(-135.0 + 270.0 * k / (segs - 1)) * kPi / 180.f;
-          collarLed(vg, cx + (r * 1.12f + L(1.2f)) * std::sin(sa), cy - (r * 1.12f + L(1.2f)) * std::cos(sa), L(2.6f),
-              k <= litCount && vv > 0.001, touch::kHalo);
+        // (v6 2.1) the 13-LED collar: the unified sweep, the arc terminating at the needle.
+        // The soft knobs carry the page's parameters (BASS, MIDDLE, TREBLE, PRESENCE, PANORAMA,
+        // PICK...) and read as center-detent when their LCD label names a bipolar parameter --
+        // lit from the 12:00 center index outward, the classic's read
+        bool bipolar = false;
+        if (soft) {
+          // the kaos.bin page names its parameters in its own casing ("Bass", "Treble"...),
+          // so match the bipolar set case-insensitively
+          static const char* const kBipolarNames[] = {"BASS", "MIDDLE", "TREBLE", "PRESENCE", "PANORAMA", "PICK"};
+          std::string up;
+          up.reserve(label.size());
+          for (char ch : label) up.push_back((char)std::toupper((unsigned char)ch));
+          for (const char* n : kBipolarNames)
+            if (up == n) { bipolar = true; break; }
         }
-        if (r >= 44.f * s) {
-          for (int t = 0; t < 11; ++t) {
-            const float ta = (float)((-135 + 27.0 * t) * kPi / 180.0);
-            nvgBeginPath(vg);
-            nvgMoveTo(vg, cx + (r * 1.12f + L(4.5f)) * std::sin(ta), cy - (r * 1.12f + L(4.5f)) * std::cos(ta));
-            nvgLineTo(vg, cx + (r * 1.12f + L(7.5f)) * std::sin(ta), cy - (r * 1.12f + L(7.5f)) * std::cos(ta));
-            nvgStrokeColor(vg, rgba(0xE2E4E6, 0.55f)); nvgStrokeWidth(vg, std::max(1.f, 1.1f * s)); nvgLineCap(vg, NVG_BUTT); nvgStroke(vg);
-          }
-        }
+        collarRing(vg, cx, cy, r, v, bipolar);
       }
       // the fine-tune hint arc (guide 5.4): the 0.25x gear engaged
       if (mDragKnob == i && mKnobGesture.fine()) {
@@ -1163,31 +1494,29 @@ void TouchPanelControl::Draw(IGraphics& g) {
         nvgArc(vg, cx, cy, r * 1.45f, -kPi / 2, -kPi / 2 + kPi * 0.5f, NVG_CW);
         nvgStrokeColor(vg, rgba(0xF5A524, 0.85f)); nvgStrokeWidth(vg, L(1.8f)); nvgStroke(vg);
       }
-      // the silkscreen label under the knob
-      if (!label.empty() && !soft) {
-        boldText(g, IText((big ? 11.f : 9.f) * s, IColor(255, 236, 237, 238), "Roboto-Regular", EAlign::Center, EVAlign::Top),
-                 label.c_str(), IRECT(cx - 70 * s, cy + r + L(12), cx + 70 * s, cy + r + L(34)), 0.3f * s);
-      } else if (!label.empty()) {   // soft knobs: the name under the collar
-        boldText(g, IText((big ? 11.f : 9.5f) * s, IColor(255, 236, 237, 238), "Roboto-Regular", EAlign::Center, EVAlign::Top),
-                 label.c_str(), IRECT(cx - 52 * s, cy + r + L(12), cx + 52 * s, cy + r + L(34)), 0.3f * s);
+      // the silkscreen label: (v7 2.1.3) 10 px bold UPPERCASE #ECEFED on the one shared baseline
+      // -- the kaos.bin soft-knob names (Gain, Bass...) print exactly like NOISE GATE / GAIN /
+      // VOLUME / MASTER VOLUME, same size, same y offset below R_outer
+      if (!label.empty() && label != "-") {
+        std::string upLabel;
+        upLabel.reserve(label.size());
+        for (char ch : label) upLabel.push_back((char)std::toupper((unsigned char)ch));
+        boldText(g, IText(10.f * s, IColor(255, 236, 239, 237), "Roboto-Regular", EAlign::Center, EVAlign::Top),
+                 upLabel.c_str(), IRECT(cx - 70 * s, cy + r + L(8), cx + 70 * s, cy + r + L(30)), 0.3f * s);
       }
     }
   }
 
-  // ---- the soft keys above the LCD + EXIT ----
+  // ---- the soft keys above the LCD + EXIT (v3.1 section 2.4) ----
+  // All 4 top soft keys are clean, unlabeled dark-slate tactile caps (#282C2E): their labels live
+  // in the crisp LCD top row directly beneath them (the guide's explicit note against printing the
+  // tab text on the keys). A key lights with the pale-mint glow + #27E89E border whenever its
+  // kaos.bin top soft-label is active/selected (st.lcd.softButtonOn). The open drawer's scrim
+  // (layer control) rides over them; they stay drawn beneath it.
   for (int i = 0; i < 4; ++i) {
     const IRECT skr = rect(big ? big::kSoftKeys[i] : compact::kSoftKeys[i]);
-    // the small layout's open TOOLS drawer slides over the soft keys it covers (their taps are
-    // intercepted by the drawer either way); a half-covered key would read as a clipped sliver
-    if (!big && mToolsOpen && skr.R > X(compact::kDrawer.l))
-      continue;
     const bool on = st.lcd.softButtonOn[(size_t)i];
-    DrawTouchPad(g, skr, nullptr, on ? 0.7f : 0.f, mPressed == 20 + i && mPressedKind == kHitPad, L(5), 0.f);
-    // the tab label comes from the framebuffer -- but a bold name rides the key itself for touch
-    const std::string& lbl = st.lcd.softButton[(size_t)i];
-    if (!lbl.empty())
-      boldText(g, IText((big ? 11.f : 9.5f) * s, IColor(255, 24, 28, 27), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
-               lbl.c_str(), skr, 0.3f * s);
+    DrawTouchPad(g, skr, nullptr, on ? 0.85f : 0.f, mPressed == 20 + i && mPressedKind == kHitPad, L(5), 0.f, true);
   }
   DrawTouchPad(g, rect(big ? big::kExit : compact::kExit), "EXIT",
                mPressed == 30 && mPressedKind == kHitPad ? 0.5f : 0.f,
@@ -1205,44 +1534,78 @@ void TouchPanelControl::Draw(IGraphics& g) {
       DrawTouchPad(g, ur, big::kUtilsRName[i], mPressed == 50 + i && mPressedKind == kHitPad ? 0.5f : 0.f,
                    mPressed == 50 + i && mPressedKind == kHitPad, L(5), 11.5f * s);
     }
-    // the RIG navigation cross, the classic's: dark green cross with a lighter rim and a black hub
+    // (v6 3.2) the RIG cross: five identical 34 x 34 squares (4 px radius, 4 px gap) in
+    // the stepped cross-shaped #1E4332 bezel with its 1px #C8D6CE border. The four direction pads
+    // are dark-slate caps with crisp #ECEFED arrows; the centre cap is the same hardware cap
+    // with crisp 9.5 px bold #ECEFED RIG text. TAP (78 x 66) right of it: the beat-LED pill.
     {
-      const IRECT rp = rect(big::kRigPad);
-      const float cx = rp.MW(), cy = rp.MH(), arm = rp.W() * 0.40f, len = rp.H() * 0.50f;
-      auto cross = [&](float g2) {
+      const IRECT bez = rect(big::kRigPad);
+      // the stepped bezel: a cross silhouette built from two overlapping rounded rects (the
+      // vertical bar spans the N/S pads, the horizontal bar the W/E pads), the classic's plate
+      auto bezShape = [&](float g) {
         nvgBeginPath(vg);
-        nvgRoundedRect(vg, cx - arm - g2, cy - len - g2, 2 * (arm + g2), 2 * (len + g2), L(6 + g2));
-        nvgRoundedRect(vg, cx - len - g2, cy - arm - g2, 2 * (len + g2), 2 * (arm + g2), L(6 + g2));
+        nvgRoundedRect(vg, bez.L + L(33 + g), bez.T - L(g), L(64 - 2 * g), bez.H() + L(2 * g), L(6 + g));
+        nvgRoundedRect(vg, bez.L - L(g), bez.T + L(37 + g), bez.W() + L(2 * g), L(38 - 2 * g), L(6 + g));
       };
-      nvgBeginPath(vg);
-      nvgRoundedRect(vg, cx - arm - L(1.8f), cy - len - L(1.8f), 2 * (arm + L(1.8f)), 2 * (len + L(1.8f)), L(7.8f));
-      nvgRoundedRect(vg, cx - len - L(1.8f), cy - arm - L(1.8f), 2 * (len + L(1.8f)), 2 * (arm + L(1.8f)), L(7.8f));
-      nvgFillColor(vg, rgba(green(0.24f, 0.42f))); nvgFill(vg);
-      cross(0);
-      nvgFillPaint(vg, nvgLinearGradient(vg, 0, cy - len, 0, cy + len, rgba(green(0.30f, 0.23f)), rgba(green(0.30f, 0.19f))));
+      bezShape(1.f);   // the 1px silk outer border, then the #1E4332 plate
+      nvgStrokeColor(vg, rgba(touch::kSilk, 0.85f)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
+      bezShape(0.f);
+      nvgFillPaint(vg, nvgLinearGradient(vg, 0, bez.T, 0, bez.B, rgba(green(0.33f, 0.28f)), rgba(green(0.30f, 0.22f))));
       nvgFill(vg);
-      nvgBeginPath(vg); nvgCircle(vg, cx, cy, L(17.5f)); nvgFillColor(vg, rgba(green(0.24f, 0.42f))); nvgFill(vg);
-      nvgBeginPath(vg); nvgCircle(vg, cx, cy, L(15.8f)); nvgFillColor(vg, rgba(0x060707)); nvgFill(vg);
-      boldText(g, IText(10.f * s, IColor(255, 236, 237, 238), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
-               "RIG", IRECT(cx - L(20), cy - L(8), cx + L(20), cy + L(8)), 0.3f * s);
-      for (int k = 0; k < 4; ++k) {   // the four arrows, at the arms' ends
-        const float ax = k == 2 ? cx - rp.W() * 0.32f : k == 3 ? cx + rp.W() * 0.32f : cx;
-        const float ay = k == 0 ? cy - rp.H() * 0.32f : k == 1 ? cy + rp.H() * 0.32f : cy;
-        const float aw = L(9), ah = L(5.5f);
+      bezShape(-1.5f);
+      nvgStrokeColor(vg, rgba(0x060707, 0.55f)); nvgStrokeWidth(vg, L(1.2f)); nvgStroke(vg);
+      // the four direction pads: 36 x 36 slate caps with the pressed depression
+      for (int k = 0; k < 4; ++k) {
+        const IRECT pr = rect(big::kRigDirs[k]);
+        DrawTouchPad(g, pr, nullptr, 0.f, mPressed == 81 && mPressedKind == kHitPad && mPressedDir == k,
+                     L(4), 0.f, true);
+        // the crisp #ECEFED arrow on the cap
+        const float ax = pr.MW(), ay = pr.MH(), aw = L(7.5f), ah = L(4.5f);
         nvgBeginPath(vg);
         if (k == 0) { nvgMoveTo(vg, ax, ay - ah); nvgLineTo(vg, ax - aw, ay + ah); nvgLineTo(vg, ax + aw, ay + ah); }
         else if (k == 1) { nvgMoveTo(vg, ax, ay + ah); nvgLineTo(vg, ax - aw, ay - ah); nvgLineTo(vg, ax + aw, ay - ah); }
         else if (k == 2) { nvgMoveTo(vg, ax - aw, ay); nvgLineTo(vg, ax + aw, ay - ah); nvgLineTo(vg, ax + aw, ay + ah); }
         else { nvgMoveTo(vg, ax + aw, ay); nvgLineTo(vg, ax - aw, ay - ah); nvgLineTo(vg, ax - aw, ay + ah); }
         nvgClosePath(vg);
-        nvgFillColor(vg, rgba(0xE6E7E8)); nvgFill(vg);
+        nvgFillColor(vg, rgba(0xECEFED)); nvgFill(vg);
+      }
+      // the centre cap: (v6 3.2) the full 34 x 34 hardware cap, RIG at crisp 9.5 px bold
+      const IRECT hub = rect(big::kRigHub);
+      DrawTouchPad(g, hub, nullptr, 0.f, false, L(4), 0.f, false);
+      boldText(g, IText(9.5f * s, IColor(255, 236, 239, 237), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
+               "RIG", hub, 0.3f * s);
+      // the TAP key: the guide's 78 x 66 slate cap with the emerald halo that blinks at the rig's
+      // tempo (ButtonLight(Tap) is the blink the engine already drives for the classic key).
+      // (v5 user-B) the same 24 x 5 pill beat-LED as the small layout's TAP, centred near the
+      // cap's top edge -- both layouts read the live BPM flash identically
+      {
+        const IRECT tr = rect(big::kTap);
+        const float lit = mRack->ButtonLight(RackButton::Tap);
+        DrawTouchPad(g, tr, "TAP", lit * 0.9f, mPressed == 80 && mPressedKind == kHitPad, L(6), 15.f * s, true);
+        if (lit > 0) {   // the live halo ring around the lit cap
+          nvgBeginPath(vg); nvgRoundedRect(vg, tr.L - L(2), tr.T - L(2), tr.W() + L(4), tr.H() + L(4), L(8));
+          nvgStrokeColor(vg, nvgRGBAf(1, 1, 1, 0.30f + 0.45f * lit)); nvgStrokeWidth(vg, 1.8f); nvgStroke(vg);   // (v6 2.2) neutral white
+        }
+        // the beat LED pill: a 24 x 5 slot across the cap's upper band, blinking with the tempo
+        const float pw = L(24), ph = L(5);
+        const float px = tr.MW() - pw / 2, py = tr.T + tr.H() * 0.16f - ph / 2;
+        fillRR(vg, px - L(1), py - L(1), pw + L(2), ph + L(2), ph, rgba(0x060707));
+        fillRR(vg, px, py, pw, ph, ph / 2, lit > 0 ? nvgLerpRGBA(rgba(0x27E89E), nvgRGBf(1, 1, 1), 0.35f)
+                                                   : rgba(0x182A22));
+        if (lit > 0) {   // the pill's bloom while the beat is on
+          nvgBeginPath(vg); nvgRoundedRect(vg, px - L(3), py - L(2), pw + L(6), ph + L(4), ph);
+          nvgFillPaint(vg, nvgRadialGradient(vg, tr.MW(), py + ph / 2, ph, pw * 0.7f, rgba(touch::kHalo, 0.45f * lit), rgba(touch::kHalo, 0)));
+          nvgFill(vg);
+        }
       }
     }
   }
 
   // ---- the small layout's page bars / steppers / STORE / TAP / TOOLS ----
   if (!big) {
-    // the page bars: slim keys of the same rubber as the pads, with a silk chevron
+    // the page bars: slim keys of the same rubber as the pads, with a silk chevron.
+    // (v5 2.2) the chevrons print in crisp silkscreen off-white #ECEFED -- the dark #141817
+    // triangles vanished against the v4 dark-slate caps
     for (int side = 0; side < 2; ++side) {
       const IRECT pb = rect(side == 0 ? compact::kPageL : compact::kPageR);
       DrawTouchPad(g, pb, nullptr, 0.f, mPressed == (side == 0 ? 74 : 75) && mPressedKind == kHitPageBar, L(4), 0.f);
@@ -1252,7 +1615,7 @@ void TouchPanelControl::Draw(IGraphics& g) {
       nvgLineTo(vg, tipX + (side == 0 ? L(8) : -L(8)), pb.MH() - L(7));
       nvgLineTo(vg, tipX + (side == 0 ? L(8) : -L(8)), pb.MH() + L(7));
       nvgClosePath(vg);
-      nvgFillColor(vg, rgba(0x242827)); nvgFill(vg);
+      nvgFillColor(vg, rgba(0xECEFED)); nvgFill(vg);
     }
     DrawTouchPad(g, rect(compact::kPrev), "< PREV", mPressed == 70 && mPressedKind == kHitPad ? 0.5f : 0.f,
                  mPressed == 70 && mPressedKind == kHitPad, L(5), 11.f * s);
@@ -1260,41 +1623,27 @@ void TouchPanelControl::Draw(IGraphics& g) {
                  mPressed == 71 && mPressedKind == kHitPad, L(5), 11.f * s);
     DrawTouchPad(g, rect(compact::kStore), "STORE", mPressed == 72 && mPressedKind == kHitPad ? 0.5f : 0.f,
                  mPressed == 72 && mPressedKind == kHitPad, L(5), 11.f * s);
-    // the TAP pad: a round rubber key in a socket, glowing while the tempo page is live
+    // the TAP pad: (v4 4.2 point 2) a rounded rectangle matching STORE / EXIT, with a horizontal
+    // 24 x 5 pill beat-LED centred near its top edge
     {
       const IRECT tr = rect(compact::kTap);
       const float lit = mRack->ButtonLight(RackButton::Tap);
-      const float cx = tr.MW(), cy = tr.MH(), r = tr.W() / 2;
-      // the socket: a black ring with a lit rim
-      nvgBeginPath(vg); nvgCircle(vg, cx, cy, r + 4.f);
-      nvgFillColor(vg, rgba(0x040404)); nvgFill(vg);
-      nvgBeginPath(vg); nvgCircle(vg, cx, cy, r + 3.5f);
-      nvgStrokePaint(vg, nvgLinearGradient(vg, 0, cy - r, 0, cy + r, nvgRGBAf(1, 1, 1, 0.10f), nvgRGBAf(1, 1, 1, 0.20f)));
-      nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
-      if (lit > 0) {   // the halo + the spill into the socket gap
-        nvgBeginPath(vg); nvgCircle(vg, cx, cy, r * 1.5f);
-        nvgFillPaint(vg, nvgRadialGradient(vg, cx, cy, r * 0.6f, r * 1.5f, rgba(touch::kHalo, 0.40f * lit), rgba(touch::kHalo, 0)));
+      DrawTouchPad(g, tr, "TAP", lit * 0.9f, mPressed == 80 && mPressedKind == kHitPad, L(6), 12.f * s, true);
+      // the beat LED pill: a 24 x 5 slot across the cap's upper band, blinking with the tempo
+      const float pw = L(24), ph = L(5);
+      const float px = tr.MW() - pw / 2, py = tr.T + tr.H() * 0.18f - ph / 2;
+      fillRR(vg, px - L(1), py - L(1), pw + L(2), ph + L(2), ph, rgba(0x060707));
+      fillRR(vg, px, py, pw, ph, ph / 2, lit > 0 ? nvgLerpRGBA(rgba(0x27E89E), nvgRGBf(1, 1, 1), 0.35f)
+                                                 : rgba(0x182A22));
+      if (lit > 0) {   // the pill's bloom while the beat is on
+        nvgBeginPath(vg); nvgRoundedRect(vg, px - L(3), py - L(2), pw + L(6), ph + L(4), ph);
+        nvgFillPaint(vg, nvgRadialGradient(vg, tr.MW(), py + ph / 2, ph, pw * 0.7f, rgba(touch::kHalo, 0.45f * lit), rgba(touch::kHalo, 0)));
         nvgFill(vg);
       }
-      auto mixc = [](uint32_t a, uint32_t c, float t) { return nvgLerpRGBA(rgba(a), rgba(c), t); };
-      nvgBeginPath(vg); nvgCircle(vg, cx, cy, r);
-      nvgFillPaint(vg, nvgLinearGradient(vg, 0, cy - r, 0, cy + r,
-               nvgLerpRGBA(rgba(touch::kPadIdle), mixc(touch::kPadLit, 0xFFFFFF, 0.35f), lit),
-               nvgLerpRGBA(nvgLerpRGBA(rgba(touch::kPadIdle), nvgRGBf(0, 0, 0), 0.12f), mixc(touch::kPadLit, 0xFFFFFF, 0.20f), lit)));
-      nvgFill(vg);
-      nvgBeginPath(vg); nvgCircle(vg, cx, cy, r * 0.96f);
-      nvgStrokeColor(vg, nvgRGBAf(0, 0, 0, 0.6f)); nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
-      // a glossy arc along the upper edge
-      nvgBeginPath(vg); nvgMoveTo(vg, cx - r * 0.6f, cy - r * 0.55f);
-      nvgArc(vg, cx, cy, r * 0.82f, -2.6f, -1.4f, NVG_CW);
-      nvgStrokeColor(vg, nvgRGBAf(1, 1, 1, 0.30f + 0.3f * lit)); nvgStrokeWidth(vg, 2.2f); nvgLineCap(vg, NVG_ROUND); nvgStroke(vg);
-      boldText(g, IText(12.f * s, IColor(255, 24, 28, 27), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
-               "TAP", IRECT(tr.L, tr.T, tr.R, tr.B), 0.3f * s);
     }
-    // the LCD window's under-frame, the same bezel the LCD control draws while attached: while the
-    // TOOLS drawer is open the plugin hides the LCD (KernAmp::OnIdle syncs it, so the drawer's taps
-    // cannot land on the LCD it covers) and this recess shows underneath: the window then reads as
-    // the dark screen the drawer slid over, not a hole in the chassis.
+    // the LCD window's under-frame, the same bezel the LCD control draws while attached. (v3.1
+    // section 2.2) while the TOOLS drawer is open the LCD stays visible under the layer's scrim
+    // (it never turns black), so this recess now only matters for the closed state.
     {
       const IRECT lr = LcdRect();
       const float f = L(5), i2 = L(2);
@@ -1320,26 +1669,16 @@ void TouchPanelControl::Draw(IGraphics& g) {
       boldText(g, IText(14.f * s, IColor(255, 236, 237, 238), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
                "TOOLS", IRECT(tr.L, tr.T, tr.R, tr.B), 0.3f * s);
     }
-    // the drawer, over the right half (guide 6.2): slides over the panel, top chain unobstructed
-    if (mToolsOpen) {
-      const IRECT dr = rect(compact::kDrawer);
-      shadow(vg, dr.L, dr.T, dr.W(), dr.H(), L(8), L(8), L(4), 0.7f);
-      fillRR(vg, dr.L, dr.T, dr.W(), dr.H(), L(8), nvgLinearGradient(vg, 0, dr.T, 0, dr.B, rgba(0x232625), rgba(0x1D201F)));
-      strokeRR(vg, dr.L, dr.T, dr.W(), dr.H(), L(8), rgba(touch::kSilk, 0.6f), L(1.2f));
-      const float kw = 104.f * s, kh = 58.f * s, gap = 10.f * s;
-      const float gx = dr.L + 8 * s, gy = dr.T + 8 * s;
-      for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 4; ++c) {
-          const IRECT cell(gx + c * (kw + gap), gy + r * (kh + gap), gx + c * (kw + gap) + kw, gy + r * (kh + gap) + kh);
-          const int bi = r * 4 + c;
-          DrawTouchPad(g, cell, compact::kDrawerRows[r][c], 0.f, mToolsPressed == bi, L(6), 11.5f * s);
-        }
-    }
+    // the drawer card itself moved to the TouchDrawerLayer (v3.1 section 2.2): the layer draws the
+    // scrim + the card over the live panel and LCD, so the exposed left half of the screen keeps
+    // showing the kaos.bin page under rgba(12,15,14,0.45) instead of turning black. The layer is
+    // attached above the LCD (KernAmp::AttachTouchFrontEnd) and routes its taps back here.
   }
 
-  // ---- telemetry strip (the status line's live text, small and quiet): the top chrome's right,
-  // aligned to the gear -- the bottom band belongs to the knob labels (guide 6.3/6.4 give the
-  // bottom row's y to the tone / soft knobs and their silkscreen) ----
+  // ---- telemetry strip (the status line's live text): the top chrome's right, aligned to the
+  // gear -- the bottom band belongs to the knob labels (guide 6.3/6.4 give the bottom row's y to
+  // the tone / soft knobs and their silkscreen). (v6 3.8) 10 px in #A8B5AE so the DSP load and
+  // the OS status read clearly on small touch displays ----
   {
     const std::string line = mTouch->StatusLine();
     if (!line.empty()) {
@@ -1347,7 +1686,7 @@ void TouchPanelControl::Draw(IGraphics& g) {
       const float chromeH = big ? 42.f : 34.f;
       nvgSave(vg);
       nvgScissor(vg, X(360), Y(2), X(gearL - 12) - X(360), L(chromeH));
-      g.DrawText(IText((big ? 11.5f : 10.f) * s, IColor(255, 190, 205, 199), "Roboto-Regular", EAlign::Far, EVAlign::Middle),
+      g.DrawText(IText((big ? 11.5f : 10.f) * s, IColor(255, 168, 181, 174), "Roboto-Regular", EAlign::Far, EVAlign::Middle),
                  line.c_str(), IRECT(X(360), Y(2), X(gearL - 14), Y(chromeH - 2)));
       nvgRestore(vg);
     }
@@ -1375,6 +1714,7 @@ void TouchPanelControl::OnMouseDown(float x, float y, const IMouseMod& mod) {
   const Hit h = hitTest(dx, dy);
   mPressedKind = h.kind;
   mPressed = h.index;
+  mPressedDir = h.dir;
   switch (h.kind) {
     case kHitChrome:
       mTouch->OpenSettings();   // the gear: the touch settings overlay (guide 6.1)
@@ -1413,14 +1753,14 @@ void TouchPanelControl::OnMouseDown(float x, float y, const IMouseMod& mod) {
       return;
     case kHitTools:
       if (h.index == -2) { mToolsOpen = !mToolsOpen; mToolsPressed = -1; }   // the TOOLS key itself
+      else if (h.index == -4) { mToolsOpen = false; mToolsPressed = -1; }     // (v5 2.1) the header's X: close
+      else if (h.index == -5) { /* (v5 2.1) the header's label: swallow, the drawer stays open */ }
       else if (h.index >= 0) {
         const int r = h.index / 4, c = h.index % 4;
         mToolsPressed = h.index;
-        mRack->ButtonPressed(compact::kDrawerBtn[r][c]);
-        // guide 6.2: a key that opens an LCD menu closes the drawer, so the menu is in view at once
-        const RackButton b = compact::kDrawerBtn[r][c];
-        if (b == RackButton::System || b == RackButton::Rig || b == RackButton::Quick || b == RackButton::Exit)
-          mToolsOpen = false;
+        // rows 0-2: their RackButton; row 3: the +/-5% knob step (v3.1 4.1). Both through the
+        // shared dispatch so the layer control routes identically.
+        if (!DrawerKeyDispatch(r, c)) mToolsPressed = -1;
       } else {   // -1 outside / -3 off the grid: the drawer auto-dismisses (guide 6.2)
         mToolsOpen = false;
         mToolsPressed = -1;
@@ -1471,6 +1811,7 @@ void TouchPanelControl::OnMouseUp(float x, float y, const IMouseMod& mod) {
   }
   mPressedKind = kHitNone;
   mPressed = -1;
+  mPressedDir = -1;
   SetDirty(false);
 }
 
@@ -1506,6 +1847,117 @@ void TouchPanelControl::OnMouseWheel(float x, float y, const IMouseMod& mod, flo
   const LayoutKnob* K = mLayout == Layout::Big ? big::kKnobs : compact::kKnobs;
   mTouch->QueueKnobTurn(K[h.index].id, d * (mod.S ? 0.002 : 0.02));   // as the classic panel's wheel
   SetDirty(false);
+}
+
+// ---- TouchDrawerLayer (v3.1 section 2.2) ------------------------------------------------------------
+
+TouchDrawerLayer::TouchDrawerLayer(const IRECT& bounds, TouchPanelControl* chassis)
+: IControl(bounds), mChassis(chassis) {
+  SetTooltip("KernAmp tools drawer");
+}
+
+void TouchDrawerLayer::Draw(IGraphics& g) {
+  // hidden until the chassis opens the drawer (the plugin / harness keeps this control synced with
+  // the chassis's toolsOpen(); when closed it is out of the z-order and the mouse passes through)
+  if (IsHidden() || !mChassis->toolsOpen()) return;
+  NVGcontext* vg = (NVGcontext*)g.GetDrawContext();
+  if (!vg) return;
+  const IRECT b = mChassis->DrawerCardRect();
+  const float s = b.W() / (compact::kDrawer.r - compact::kDrawer.l);   // the chassis's own scale
+  auto L = [&](float v) { return v * s; };
+
+  // the translucent dark backdrop over the WHOLE canvas (guide 6.2 / v3.1 2.2: rgba(12,15,14,0.45)),
+  // painted after the chassis and the LCD drew, before the card: the live kaos.bin page stays
+  // visible under it on the exposed left half
+  nvgBeginPath(vg);
+  nvgRect(vg, mRECT.L, mRECT.T, mRECT.W(), mRECT.H());
+  nvgFillColor(vg, nvgRGBAf(12.f / 255.f, 15.f / 255.f, 14.f / 255.f, 0.45f));
+  nvgFill(vg);
+
+  // the card: the drawer's own material (as the closed chassis drew it)
+  shadow(vg, b.L, b.T, b.W(), b.H(), L(8), L(8), L(4), 0.7f);
+  fillRR(vg, b.L, b.T, b.W(), b.H(), L(8), nvgLinearGradient(vg, 0, b.T, 0, b.B, rgba(0x232625), rgba(0x1D201F)));
+  strokeRR(vg, b.L, b.T, b.W(), b.H(), L(8), rgba(touch::kSilk, 0.6f), L(1.2f));
+  // (v5 2.1) the dedicated header bar: a 38 px forest-green band across the card's top with a
+  // 1 px #C8D6CE bottom separator, "TOOLS & QUICK ACTIONS" left-aligned in 11 px bold #ECEFED,
+  // and the 30 x 30 X close key vertically centred at its right (4 px top/bottom margin) -- the
+  // X lives in its own bar now, clear of the PASTE tile below it
+  {
+    const float hh = L(compact::kDrawerHeaderH);
+    fillRR(vg, b.L + L(1.2f), b.T + L(1.2f), b.W() - L(2.4f), hh, L(7), nvgLinearGradient(vg, 0, b.T, 0, b.T + hh,
+             rgba(green(0.34f, 0.42f)), rgba(green(0.30f, 0.26f))));
+    nvgBeginPath(vg); nvgMoveTo(vg, b.L + L(1.2f), b.T + hh + L(1.2f)); nvgLineTo(vg, b.R - L(1.2f), b.T + hh + L(1.2f));
+    nvgStrokeColor(vg, rgba(touch::kSilk, 0.9f)); nvgStrokeWidth(vg, L(1.f)); nvgStroke(vg);
+    boldText(g, IText(11.f * s, IColor(255, 236, 239, 237), "Roboto-Regular", EAlign::Near, EVAlign::Middle),
+             "TOOLS & QUICK ACTIONS", IRECT(b.L + L(12), b.T, b.R - L(56), b.T + hh), 0.3f * s);
+    // the X key: 30 x 30, centred in the header's 4 px margins. mPressed == -3 is the X held down
+    const Rect xrd = compact::DrawerXRect();
+    const IRECT xr(b.L + (xrd.l - compact::kDrawer.l) * s, b.T + (xrd.t - compact::kDrawer.t) * s,
+                   b.L + (xrd.r - compact::kDrawer.l) * s, b.T + (xrd.b - compact::kDrawer.t) * s);
+    DrawTouchPad(g, xr, nullptr, 0.f, mPressed == -3, L(5), 0.f, true);
+    const float xcx = xr.MW(), xcy = xr.MH(), xa = L(8.5f);
+    nvgBeginPath(vg);   // the X glyph, two crisp silk strokes
+    nvgMoveTo(vg, xcx - xa, xcy - xa); nvgLineTo(vg, xcx + xa, xcy + xa);
+    nvgMoveTo(vg, xcx + xa, xcy - xa); nvgLineTo(vg, xcx - xa, xcy + xa);
+    nvgStrokeColor(vg, rgba(0xECEFED)); nvgStrokeWidth(vg, L(2.f)); nvgLineCap(vg, NVG_ROUND); nvgStroke(vg);
+    mXRect = xr;
+  }
+  // the 4 x 4 grid, 8 px below the header: 104 x 80 cells, 6 px gaps (v5 2.1 + the row-height
+  // micro-fix), every row inside the card
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c) {
+      const Rect cd = compact::DrawerCell(r, c);
+      const IRECT cell(b.L + (cd.l - compact::kDrawer.l) * s, b.T + (cd.t - compact::kDrawer.t) * s,
+                       b.L + (cd.r - compact::kDrawer.l) * s, b.T + (cd.b - compact::kDrawer.t) * s);
+      const int bi = r * 4 + c;
+      // (v4 4.3 point 2) the latched keys glow: ON/OFF while the rig is on, LOCK while locked --
+      // the same ButtonLight the classic's hardware keys read
+      float lit = 0.f;
+      if (r == 0 && c == 0) lit = mChassis->DrawerKeyLatchedForDraw(0);
+      else if (r == 0 && c == 1) lit = mChassis->DrawerKeyLatchedForDraw(1);
+      DrawTouchPad(g, cell, compact::kDrawerRows[r][c], lit, mPressed == bi, L(6), 11.f);
+    }
+}
+
+void TouchDrawerLayer::OnMouseDown(float x, float y, const IMouseMod& mod) {
+  if (IsHidden() || !mChassis->toolsOpen()) return;
+  // (v5 2.1) the X key first -- it sits in the header bar now, above the grid
+  if (mXRect.Contains(x, y)) {
+    mPressed = -3;
+    mChassis->CloseTools();
+    SetDirty(false);
+    return;
+  }
+  int row = -1, col = -1;
+  const bool inCard = mChassis->DrawerHitKey(x, y, row, col);
+  if (inCard && row == -3) {   // the header's label area: swallow, the drawer stays open
+    SetDirty(false);
+    return;
+  }
+  if (inCard && row >= 0) {
+    mPressed = row * 4 + col;
+    mChassis->DrawerKeyDispatch(row, col);   // the chassis's own dispatch (menu keys close it)
+    SetDirty(false);
+    return;
+  }
+  // outside the card, or on the card but off the grid: dismiss (guide 6.2), nothing dispatched.
+  // The TOOLS key itself is under the scrim; a second tap must still close the drawer -- the
+  // chassis's own kHitTools path does exactly that, so route the tap through it.
+  mChassis->OnMouseDown(x, y, mod);
+  mPressed = -2;
+  SetDirty(false);
+}
+
+void TouchDrawerLayer::OnMouseUp(float x, float y, const IMouseMod& mod) {
+  // the dispatch already went out on the down (a tap on a drawer key); the up only clears the
+  // pressed highlight, so a key's pulse reads even on the fastest tap
+  mPressed = -1;
+  SetDirty(false);
+}
+
+bool TouchDrawerLayer::IsDirty() {
+  if (IsHidden() || !mChassis->toolsOpen()) return false;
+  return IControl::IsDirty();
 }
 
 }  // namespace kernamp

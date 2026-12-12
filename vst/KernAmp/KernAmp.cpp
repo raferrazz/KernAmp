@@ -463,6 +463,9 @@ void KernAmp::AttachTouchFrontEnd(IGraphics* pGraphics)
   // the LCD window (a control of its own: the slider bay + soft-key band + swipe paging)
   pGraphics->AttachControl(new kernamp::TouchLcdControl(chassis->LcdRect(), this, this,
     content.W() >= kernamp::kTouchBreakpointPx), kCtrlTouchLcd);
+  // (v3.1 2.2) the TOOLS drawer's modal layer, above the LCD (z-order), below the overlays: it
+  // draws the scrim + the card over the live panel and eats every tap while the drawer is open
+  pGraphics->AttachControl(new kernamp::TouchDrawerLayer(content, chassis), kCtrlTouchDrawer);
 
   // the shared overlays, exactly as the classic branch attaches them (they hide over the canvas)
   auto* rigMgr = new kernamp::RigManagerView(content, mRack, [this]() { RedrawPanel(); });
@@ -569,6 +572,29 @@ void KernAmp::ResizeWindow(int w, int h)
   const float pws = g->GetPlatformWindowScale();
   const float s = std::max(0.4f, std::min(2.0f, (float)w / (pws * (float)TouchDesignW())));
   g->Resize(TouchDesignW(), TouchDesignH(), s);
+  // (v3.1 4.2) remember the preset so the settings overlay lights the matching key; a manual
+  // window drag stops matching it, and CurrentWindowSize then reports none -- the truth
+  mTouchSizeW = w;
+  mTouchSizeH = h;
+}
+
+// (v3.1 4.2) the window-size preset currently applied, for the settings overlay's active key
+void KernAmp::CurrentWindowSize(int& w, int& h) const
+{
+  const IGraphics* g = GetUI();
+  if (g && mTouchSizeW > 0 && g->WindowWidth() == mTouchSizeW && g->WindowHeight() == mTouchSizeH)
+  {
+    w = mTouchSizeW;
+    h = mTouchSizeH;
+    return;
+  }
+  w = h = 0;
+}
+
+// (v3.1 4.2) a Remote effect button's LED state, for the settings overlay's active footswitch
+bool KernAmp::EffectButtonLit(int index) const
+{
+  return index >= 0 && index < 4 && mRack.EffectButtonLed(index).on;
 }
 
 // The touch gear: the settings overlay over everything (the classic overlays hide first, like
@@ -1624,10 +1650,10 @@ void KernAmp::OnIdle()
       }
     }
   }
-  // (0.2.0, guide 6.2) the small layout's TOOLS drawer is modal: while it is open the LCD window
-  // must let the drawer's own taps (and the outside taps that dismiss it) reach the chassis and
-  // must not draw over the drawer's left cells -- the drawer covers part of the LCD, so the
-  // plugin hides the LCD for the drawer's lifetime (the chassis draws the LCD's recess under it).
+  // (v3.1 section 2.2) the small layout's TOOLS drawer rides its modal layer control: while it is
+  // open the layer draws the scrim + card over the chassis AND the live LCD (the kaos.bin page
+  // stays visible through the scrim, never a black screen), and it takes every tap itself -- the
+  // LCD needs no mouse-ignore and no hide; the layer is above it in the z-order.
   if (mTouchAttached)
   {
     IGraphics* g = GetUI();
@@ -1635,11 +1661,15 @@ void KernAmp::OnIdle()
     {
       const auto* chassis = dynamic_cast<const kernamp::TouchPanelControl*>(g->GetControlWithTag(kCtrlTouchPanel));
       IControl* lcd = g->GetControlWithTag(kCtrlTouchLcd);
-      if (chassis && lcd)
+      IControl* drawer = g->GetControlWithTag(kCtrlTouchDrawer);
+      if (chassis && lcd && drawer)
       {
         const bool open = chassis->toolsOpen();
-        lcd->SetIgnoreMouse(open);
-        lcd->Hide(open);
+        if (drawer->IsHidden() == open)   // keep them in lockstep, exactly once
+        {
+          drawer->Hide(!open);
+          g->SetAllControlsDirty();   // the scrim covers everything; repaint the canvas once
+        }
       }
     }
   }

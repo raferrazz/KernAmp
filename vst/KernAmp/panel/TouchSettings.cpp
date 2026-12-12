@@ -95,8 +95,9 @@ IRECT TouchSettingsOverlay::cardRect() const {
 IRECT TouchSettingsOverlay::closeRect() const {
   const IRECT c = cardRect();
   const float u = UnitScale();
-  // the 44 x 44 close key rides inside the green header bar (guide 6.1), flush with its right edge
-  return IRECT(c.R - 12.f * u - 44.f * u, c.T, c.R - 12.f * u, c.T + 44.f * u);
+  // (v4 4.3) the 36 x 36 close key centred inside the 52 px green header (y 8..44), flush with
+  // the card's right inset
+  return IRECT(c.R - 12.f * u - 36.f * u, c.T + 8.f * u, c.R - 12.f * u, c.T + 44.f * u);
 }
 
 IRECT TouchSettingsOverlay::keyRect(float x, float w, float top) const {
@@ -120,8 +121,11 @@ void TouchSettingsOverlay::Draw(IGraphics& g) {
 
   const IRECT c = cardRect();
   const float u = UnitScale();
-  const float keyH = 48.f * u, gap = 12.f * u, margin = 14.f * u;
-  const float headerH = 44.f * u;
+  // (v6 3.7) the left column's vertical gaps trimmed from 12 px to 9 px so DSP Info (row 5)
+  // keeps a clean 8 px margin above the bottom telemetry strip, matching the right column's
+  // bottom margin under the Remote footswitches
+  const float keyH = 48.f * u, gap = 9.f * u, margin = 14.f * u;
+  const float headerH = 52.f * u;   // (v4 4.3) the 36 px X + 8 px headroom, centred: y 8..44
   auto rowY = [&](int row) { return c.T + headerH + 20.f * u + row * (keyH + gap); };
 
   // ---- the card: chassis tone + grain-quiet fill, green header, silkscreen border ----
@@ -129,35 +133,48 @@ void TouchSettingsOverlay::Draw(IGraphics& g) {
     NVGpaint card = nvgLinearGradient(vg, 0, c.T, 0, c.B, rgba(0x2A2D2C), rgba(0x222524));
     fillRR(vg, c.L, c.T, c.W(), c.H(), 10.f * u, card);
     strokeRR(vg, c.L + 0.5f, c.T + 0.5f, c.W() - 1, c.H() - 1, 10.f * u, rgba(0xC8D6CE, 0.9f), 1.f);
-    // header bar (guide 6.1: #1E4332)
+    // header bar (guide 6.1: #1E4332; v4 4.3: 52 px tall so the 36 px X never overhangs it)
     fillRR(vg, c.L, c.T, c.W(), headerH, 10.f * u, rgba(0x1E4332));
     fillRR(vg, c.L, c.T + headerH / 2, c.W(), headerH / 2, 0.f, rgba(0x1E4332));   // square off the header's bottom
     strokeRR(vg, c.L, c.T + headerH - 0.5f, c.W(), 1.f, 0.f, rgba(0x27E89E, 0.35f), 1.f);
     boldText(g, IText(15.f * u, IColor(255, 220, 240, 228), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
              "KERNAMP HOST & ENGINE SETTINGS", IRECT(c.L, c.T, c.R, c.T + headerH), 0.4f * u);
-    // the close key: 44 x 44 (guide 6.1), inside the header's right
+    // the close key: 36 x 36 (v4 4.3), centred inside the 52 px header's right (y 8..44)
     const IRECT x = closeRect();
-    fillRR(vg, x.L, x.T, x.W(), x.H(), 8.f * u, rgba(mPressed == kKeyClose ? 0x27E89E : 0x181C1B, 0.92f));
-    strokeRR(vg, x.L, x.T, x.W(), x.H(), 8.f * u, rgba(0xC8D6CE, 0.8f), 1.f);
-    boldText(g, IText(16.f * u, IColor(255, 234, 239, 237), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
+    fillRR(vg, x.L, x.T, x.W(), x.H(), 7.f * u, rgba(mPressed == kKeyClose ? 0xECEFED : 0x181C1B, 0.92f));   // (v6 2.2) neutral press
+    strokeRR(vg, x.L, x.T, x.W(), x.H(), 7.f * u, rgba(0xC8D6CE, 0.8f), 1.f);
+    boldText(g, IText(14.f * u, IColor(255, 234, 239, 237), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
              "X", x, 0.4f * u);
     mHits.push_back({x, kKeyClose});
   }
 
-  // a key: tactile pad (the touch panel's), with the pressed state and an optional lit state
+  // a key: the touch panel's hardware cap, with the pressed state and an optional lit state.
+  // (v6 2.2) the three-tier neutral monochrome hierarchy: the dark-slate cap with #C8CECC
+  // silkscreen idle; the engaged key takes the brushed neutral grey #6E7372 with its 1px
+  // #A8AEAC metallic rim; the ACTIVE latch (the lit toggle: layout segment, size preset,
+  // engine on, Remote pad) takes the crisp backlit #ECEFED with the 1.5px #FFFFFF border and
+  // the soft white halo -- deep-charcoal bold text. Zero green on any face or border.
   auto key = [&](const IRECT& r, const char* label, int id, float lit, float textOverride = -1.f) {
     float ts = textOverride > 0 ? textOverride : 12.5f * u;
-    // the touch pad look, at the card's scale
     const bool pressed = mPressed == id;
     if (lit > 0.f) {
       nvgBeginPath(vg); nvgRoundedRect(vg, r.L - 2.f * u, r.T - 2.f * u, r.W() + 4.f * u, r.H() + 4.f * u, 7.f * u);
-      nvgStrokeColor(vg, rgba(0x27E89E, 0.30f + 0.5f * lit)); nvgStrokeWidth(vg, 1.8f * u); nvgStroke(vg);
-      fillRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, rgba(0xD8F5EA, 0.97f));
+      nvgFillPaint(vg, nvgBoxGradient(vg, r.L - 2.f * u, r.T - 2.f * u, r.W() + 4.f * u, r.H() + 4.f * u, 7.f * u, 4.f * u,
+               nvgRGBAf(235.f / 255.f, 242.f / 255.f, 239.f / 255.f, 0.45f), nvgRGBAf(235.f / 255.f, 242.f / 255.f, 239.f / 255.f, 0)));
+      nvgFill(vg);
+      fillRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, rgba(0xECEFED, 0.97f));
+      strokeRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, nvgRGBAf(1, 1, 1, 0.9f), 1.5f * u);
     } else {
-      fillRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, rgba(pressed ? 0xD0D9D5 : 0xEAEFED));
+      // the dark-slate cap: #2E3235 -> #202325 gradient, recessed #121414 slot
+      fillRR(vg, r.L - 1.f * u, r.T - 1.f * u, r.W() + 2.f * u, r.H() + 2.f * u, 7.f * u, rgba(0x121414));
+      fillRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, nvgLinearGradient(vg, 0, r.T, 0, r.B,
+               rgba(pressed ? 0x3A4044 : 0x2E3235), rgba(pressed ? 0x2C3033 : 0x202325)));
+      nvgBeginPath(vg); nvgRoundedRect(vg, r.L + 0.75f, r.T + 0.75f, r.W() - 1.5f, r.H() - 1.5f, 5.5f * u);
+      nvgStrokePaint(vg, nvgLinearGradient(vg, 0, r.T, 0, r.T + r.H() * 0.45f, rgba(0x121414, 0.9f), rgba(0x121414, 0.f)));
+      nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
     }
-    strokeRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, nvgRGBAf(0, 0, 0, 0.55f), 1.f);
-    boldText(g, IText(ts, IColor(255, 24, 28, 27), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
+    boldText(g, IText(ts, lit > 0.f ? IColor(255, 20, 24, 23) : IColor(255, 200, 206, 204),
+             "Roboto-Regular", EAlign::Center, EVAlign::Middle),
              label, r, 0.3f * u);
     mHits.push_back({r, id});
   };
@@ -205,15 +222,26 @@ void TouchSettingsOverlay::Draw(IGraphics& g) {
     for (int i = 0; i < 3; ++i) {
       const IRECT r(sx + i * segW, y, sx + (i + 1) * segW, y + lh);
       const bool on = layout == i;
+      // (v6 2.2) the active segment: the Tier 3 neutral latch -- crisp backlit #ECEFED with the
+      // 1.5 px pure-white border and the soft white halo; the idle segments: the neutral
+      // recessed-slate cap -- one hardware family with every other key
       if (on) {
         nvgBeginPath(vg); nvgRoundedRect(vg, r.L - 2.f * u, r.T - 2.f * u, r.W() + 4.f * u, r.H() + 4.f * u, 7.f * u);
-        nvgStrokeColor(vg, rgba(0x27E89E, 0.8f)); nvgStrokeWidth(vg, 1.8f * u); nvgStroke(vg);
-        fillRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, rgba(0xD8F5EA, 0.97f));
+        nvgFillPaint(vg, nvgBoxGradient(vg, r.L - 2.f * u, r.T - 2.f * u, r.W() + 4.f * u, r.H() + 4.f * u, 7.f * u, 4.f * u,
+                 nvgRGBAf(235.f / 255.f, 242.f / 255.f, 239.f / 255.f, 0.45f), nvgRGBAf(235.f / 255.f, 242.f / 255.f, 239.f / 255.f, 0)));
+        nvgFill(vg);
+        fillRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, rgba(0xECEFED, 0.97f));
+        strokeRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, nvgRGBAf(1, 1, 1, 0.9f), 1.5f * u);
       } else {
-        fillRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, rgba(mPressed == kKeyLayoutAuto + i ? 0xD0D9D5 : 0xEAEFED));
+        fillRR(vg, r.L - 1.f * u, r.T - 1.f * u, r.W() + 2.f * u, r.H() + 2.f * u, 7.f * u, rgba(0x121414));
+        fillRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, nvgLinearGradient(vg, 0, r.T, 0, r.B,
+                 rgba(mPressed == kKeyLayoutAuto + i ? 0x3A4044 : 0x2E3235), rgba(0x202325)));
+        nvgBeginPath(vg); nvgRoundedRect(vg, r.L + 0.75f, r.T + 0.75f, r.W() - 1.5f, r.H() - 1.5f, 5.5f * u);
+        nvgStrokePaint(vg, nvgLinearGradient(vg, 0, r.T, 0, r.T + r.H() * 0.45f, rgba(0x121414, 0.9f), rgba(0x121414, 0.f)));
+        nvgStrokeWidth(vg, 1.f); nvgStroke(vg);
       }
-      strokeRR(vg, r.L, r.T, r.W(), r.H(), 6.f * u, nvgRGBAf(0, 0, 0, 0.55f), 1.f);
-      boldText(g, IText(11.5f * u, IColor(255, 24, 28, 27), "Roboto-Regular", EAlign::Center, EVAlign::Middle),
+      boldText(g, IText(11.5f * u, on ? IColor(255, 20, 24, 23) : IColor(255, 236, 239, 237),
+               "Roboto-Regular", EAlign::Center, EVAlign::Middle),
                names[i], r, 0.3f * u);
       mHits.push_back({r, kKeyLayoutAuto + i});
     }
@@ -221,12 +249,19 @@ void TouchSettingsOverlay::Draw(IGraphics& g) {
     g.DrawText(IText(9.f * u, IColor(255, 160, 200, 175), "Roboto-Regular", EAlign::Near, EVAlign::Middle),
                "Auto: big >= 1150 px window width, small below", IRECT(sx, y, sx + colW, y + 14.f * u));
     y += 14.f * u + 8.f * u;
-    // Window Size presets (guide 6.1 section 3): 1600x900, 1280x800, 1024x600, 800x480
+    // Window Size presets (guide 6.1 section 3): 1600x900, 1280x800, 1024x600, 800x480.
+    // (v5 2.3) the preset the window currently carries takes the active highlight -- compared
+    // with a +/-4 px tolerance, so a window the host rounds a hair still reads its preset
     const char* const sizes[kNumSizes] = {"1600 x 900", "1280 x 800", "1024 x 600", "800 x 480"};
+    const int sizeWh[kNumSizes] = {1600, 1280, 1024, 800};
+    const int sizeHh[kNumSizes] = {900, 800, 600, 480};
+    int curW = 0, curH = 0;
+    mHost->CurrentWindowSize(curW, curH);
     for (int i = 0; i < kNumSizes; ++i) {
       const IRECT r(sx + (i % 2) * (colW / 2.f), y + (i / 2) * (lh + 6.f * u),
                     sx + (i % 2 + 1) * (colW / 2.f), y + (i / 2) * (lh + 6.f * u) + lh);
-      key(r, sizes[i], kKeySize1600 + i, 0.f, 11.5f * u);
+      const bool active = std::abs(curW - sizeWh[i]) <= 4 && std::abs(curH - sizeHh[i]) <= 4;
+      key(r, sizes[i], kKeySize1600 + i, active ? 1.f : 0.f, 11.5f * u);
     }
     y += 2 * lh + 6.f * u + 10.f * u;
     // the classic switch: how to get the rack panel back
@@ -237,17 +272,21 @@ void TouchSettingsOverlay::Draw(IGraphics& g) {
                IRECT(sx, y, sx + colW, y + 16.f * u));
   }
 
-  // 4. Virtual Remote Footswitches (right column, above the telemetry): 4 square pads
+  // 4. Virtual Remote Footswitches (right column, above the telemetry): 4 square pads.
+  // (v7 2.3.1, self-check iter 1) the pads now land on the SAME bottom baseline as DSP Info in
+  // the left column: their bottom edge sits 12 px above the telemetry strip (the strip's own
+  // inner margin), within 1 px of DSP Info's bottom -- both columns read as one balanced card
   {
     const float pw = 56.f * u, pg = 10.f * u;
     const float sx = c.L + margin + col2;
     const float totalW = 4 * pw + 3 * pg;
     const float startX = sx + (colW - totalW) / 2.f;
-    const float rowTop = c.B - 44.f * u - 12.f * u - pw - 20.f * u - 16.f * u;   // title above the pads
+    const float rowTop = c.B - 44.f * u - 12.f * u - pw;   // pads bottom = strip top - 12u
     sectionTitle("VIRTUAL REMOTE FOOTSWITCHES", sx, rowTop - 18.f * u);
     for (int i = 0; i < 4; ++i) {
       const IRECT r(startX + i * (pw + pg), rowTop, startX + i * (pw + pg) + pw, rowTop + pw);
-      key(r, kFxRoman[i], kKeyFxBase + i, 0.f, 15.f * u);
+      // (v3.1 4.2) the engaged footswitch takes the emerald active highlight (its LED is on)
+      key(r, kFxRoman[i], kKeyFxBase + i, mHost->EffectButtonLit(i) ? 1.f : 0.f, 15.f * u);
     }
   }
 
